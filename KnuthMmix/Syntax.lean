@@ -1,0 +1,300 @@
+import KnuthMmix.Machine
+
+open Lean Macro
+
+namespace KnuthMmix
+
+declare_syntax_cat mmixReg
+declare_syntax_cat mmixSrc
+declare_syntax_cat mmixTarget
+declare_syntax_cat mmixSpecReg
+declare_syntax_cat mmixStmt
+
+syntax "$" num : mmixReg
+syntax mmixReg : mmixSrc
+syntax num : mmixSrc
+syntax ident : mmixTarget
+syntax num : mmixTarget
+
+syntax "rB" : mmixSpecReg
+syntax "rD" : mmixSpecReg
+syntax "rE" : mmixSpecReg
+syntax "rH" : mmixSpecReg
+syntax "rJ" : mmixSpecReg
+syntax "rM" : mmixSpecReg
+syntax "rR" : mmixSpecReg
+syntax "rBB" : mmixSpecReg
+syntax "rC" : mmixSpecReg
+syntax "rN" : mmixSpecReg
+syntax "rO" : mmixSpecReg
+syntax "rS" : mmixSpecReg
+syntax "rI" : mmixSpecReg
+syntax "rT" : mmixSpecReg
+syntax "rTT" : mmixSpecReg
+syntax "rK" : mmixSpecReg
+syntax "rQ" : mmixSpecReg
+syntax "rU" : mmixSpecReg
+syntax "rV" : mmixSpecReg
+syntax "rG" : mmixSpecReg
+syntax "rL" : mmixSpecReg
+syntax "rA" : mmixSpecReg
+syntax "rF" : mmixSpecReg
+syntax "rP" : mmixSpecReg
+syntax "rW" : mmixSpecReg
+syntax "rX" : mmixSpecReg
+syntax "rY" : mmixSpecReg
+syntax "rZ" : mmixSpecReg
+syntax "rWW" : mmixSpecReg
+syntax "rXX" : mmixSpecReg
+syntax "rYY" : mmixSpecReg
+syntax "rZZ" : mmixSpecReg
+
+syntax ident ":" : mmixStmt
+syntax "SET" mmixReg ", " mmixReg : mmixStmt
+syntax "SET" mmixReg ", " num : mmixStmt
+syntax "SETL" mmixReg ", " num : mmixStmt
+syntax "SETML" mmixReg ", " num : mmixStmt
+syntax "SETMH" mmixReg ", " num : mmixStmt
+syntax "SETH" mmixReg ", " num : mmixStmt
+syntax "INCL" mmixReg ", " num : mmixStmt
+syntax "INCML" mmixReg ", " num : mmixStmt
+syntax "INCMH" mmixReg ", " num : mmixStmt
+syntax "INCH" mmixReg ", " num : mmixStmt
+syntax "ADDU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "SUBU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "OR" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "AND" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "XOR" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "SL" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "SRU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "CMP" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "CMPU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDB" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDBU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDW" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDWU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDT" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDTU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDOU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STB" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STBU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STW" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STWU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STT" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STTU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STOU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "GET" mmixReg ", " mmixSpecReg : mmixStmt
+syntax "PUT" mmixSpecReg ", " mmixSrc : mmixStmt
+syntax "JMP" mmixTarget : mmixStmt
+syntax "BZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "BNZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBNZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "SWYM" : mmixStmt
+
+/-- Quasiquote a semicolon-delimited fragment of MMIX assembly into a `Program`. -/
+syntax "[mmix|" sepBy(mmixStmt, ";") "]" : term
+
+private def regTerm : TSyntax `mmixReg → MacroM (TSyntax `term)
+  | `(mmixReg| $$n:num) => `(regLit $(quote n.getNat))
+  | stx => Macro.throwErrorAt stx "invalid MMIX register"
+
+private def srcTerm : TSyntax `mmixSrc → MacroM (TSyntax `term)
+  | `(mmixSrc| $r:mmixReg) => do
+      let r ← regTerm r
+      `(Source.reg $r)
+  | `(mmixSrc| $n:num) => `(Source.imm (byteLit $(quote n.getNat)))
+  | stx => Macro.throwErrorAt stx "invalid MMIX source operand"
+
+private def targetTerm : TSyntax `mmixTarget → MacroM (TSyntax `term)
+  | `(mmixTarget| $label:ident) => `(TargetRef.label $(quote label.getId.toString))
+  | `(mmixTarget| $n:num) => `(TargetRef.offsetWords (Int.ofNat $(quote n.getNat)))
+  | stx => Macro.throwErrorAt stx "invalid MMIX jump target"
+
+private def specRegTerm : TSyntax `mmixSpecReg → MacroM (TSyntax `term)
+  | `(mmixSpecReg| rB) => `(SpecialRegister.rB)
+  | `(mmixSpecReg| rD) => `(SpecialRegister.rD)
+  | `(mmixSpecReg| rE) => `(SpecialRegister.rE)
+  | `(mmixSpecReg| rH) => `(SpecialRegister.rH)
+  | `(mmixSpecReg| rJ) => `(SpecialRegister.rJ)
+  | `(mmixSpecReg| rM) => `(SpecialRegister.rM)
+  | `(mmixSpecReg| rR) => `(SpecialRegister.rR)
+  | `(mmixSpecReg| rBB) => `(SpecialRegister.rBB)
+  | `(mmixSpecReg| rC) => `(SpecialRegister.rC)
+  | `(mmixSpecReg| rN) => `(SpecialRegister.rN)
+  | `(mmixSpecReg| rO) => `(SpecialRegister.rO)
+  | `(mmixSpecReg| rS) => `(SpecialRegister.rS)
+  | `(mmixSpecReg| rI) => `(SpecialRegister.rI)
+  | `(mmixSpecReg| rT) => `(SpecialRegister.rT)
+  | `(mmixSpecReg| rTT) => `(SpecialRegister.rTT)
+  | `(mmixSpecReg| rK) => `(SpecialRegister.rK)
+  | `(mmixSpecReg| rQ) => `(SpecialRegister.rQ)
+  | `(mmixSpecReg| rU) => `(SpecialRegister.rU)
+  | `(mmixSpecReg| rV) => `(SpecialRegister.rV)
+  | `(mmixSpecReg| rG) => `(SpecialRegister.rG)
+  | `(mmixSpecReg| rL) => `(SpecialRegister.rL)
+  | `(mmixSpecReg| rA) => `(SpecialRegister.rA)
+  | `(mmixSpecReg| rF) => `(SpecialRegister.rF)
+  | `(mmixSpecReg| rP) => `(SpecialRegister.rP)
+  | `(mmixSpecReg| rW) => `(SpecialRegister.rW)
+  | `(mmixSpecReg| rX) => `(SpecialRegister.rX)
+  | `(mmixSpecReg| rY) => `(SpecialRegister.rY)
+  | `(mmixSpecReg| rZ) => `(SpecialRegister.rZ)
+  | `(mmixSpecReg| rWW) => `(SpecialRegister.rWW)
+  | `(mmixSpecReg| rXX) => `(SpecialRegister.rXX)
+  | `(mmixSpecReg| rYY) => `(SpecialRegister.rYY)
+  | `(mmixSpecReg| rZZ) => `(SpecialRegister.rZZ)
+  | stx => Macro.throwErrorAt stx "invalid MMIX special register"
+
+private def widthTerm : Memory.Width → MacroM (TSyntax `term)
+  | .byte => `(Memory.Width.byte)
+  | .wyde => `(Memory.Width.wyde)
+  | .tetra => `(Memory.Width.tetra)
+  | .octa => `(Memory.Width.octa)
+
+private def loadTerm (signed : Bool) (width : Memory.Width)
+    (dst base : TSyntax `mmixReg) (offset : TSyntax `mmixSrc) : MacroM (TSyntax `term) :=
+  do
+    let width ← widthTerm width
+    let dst ← regTerm dst
+    let base ← regTerm base
+    let offset ← srcTerm offset
+    `(Statement.instruction (Instruction.load $(quote signed) $width $dst $base $offset))
+
+private def storeTerm (signed : Bool) (width : Memory.Width)
+    (src base : TSyntax `mmixReg) (offset : TSyntax `mmixSrc) : MacroM (TSyntax `term) :=
+  do
+    let width ← widthTerm width
+    let src ← regTerm src
+    let base ← regTerm base
+    let offset ← srcTerm offset
+    `(Statement.instruction (Instruction.store $(quote signed) $width $src $base $offset))
+
+private def setWydeStmt (ctorName : Name) (dst : TSyntax `mmixReg) (imm : TSyntax `num) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let immNat := imm.getNat
+  let ctor := mkIdent ctorName
+  `(Statement.instruction ($ctor $dst (wydeLit $(quote immNat))))
+
+private def binaryStmt (ctorName : Name) (dst lhs : TSyntax `mmixReg) (rhs : TSyntax `mmixSrc) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← srcTerm rhs
+  let ctor := mkIdent ctorName
+  `(Statement.instruction (Instruction.binary $ctor $dst $lhs $rhs))
+
+private def branchStmt (probable : Bool) (condName : Name)
+    (reg : TSyntax `mmixReg) (target : TSyntax `mmixTarget) : MacroM (TSyntax `term) := do
+  let reg ← regTerm reg
+  let target ← targetTerm target
+  let cond := mkIdent condName
+  `(Statement.instruction (Instruction.branch $(quote probable) $cond $reg $target))
+
+private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
+  | `(mmixStmt| $label:ident :) => do
+      `(Statement.label $(quote label.getId.toString))
+  | `(mmixStmt| SET $dst:mmixReg, $src:mmixReg) => do
+      let dst ← regTerm dst
+      let src ← regTerm src
+      `(Statement.instruction (Instruction.set $dst $src))
+  | `(mmixStmt| SET $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.setl dst imm
+  | `(mmixStmt| SETL $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.setl dst imm
+  | `(mmixStmt| SETML $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.setml dst imm
+  | `(mmixStmt| SETMH $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.setmh dst imm
+  | `(mmixStmt| SETH $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.seth dst imm
+  | `(mmixStmt| INCL $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.incl dst imm
+  | `(mmixStmt| INCML $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.incml dst imm
+  | `(mmixStmt| INCMH $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.incmh dst imm
+  | `(mmixStmt| INCH $dst:mmixReg, $imm:num) =>
+      setWydeStmt ``Instruction.inch dst imm
+  | `(mmixStmt| ADDU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.addu dst lhs rhs
+  | `(mmixStmt| SUBU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.subu dst lhs rhs
+  | `(mmixStmt| OR $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.or dst lhs rhs
+  | `(mmixStmt| AND $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.and dst lhs rhs
+  | `(mmixStmt| XOR $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.xor dst lhs rhs
+  | `(mmixStmt| SL $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.sl dst lhs rhs
+  | `(mmixStmt| SRU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.sru dst lhs rhs
+  | `(mmixStmt| CMP $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.cmp dst lhs rhs
+  | `(mmixStmt| CMPU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      binaryStmt ``BinaryOp.cmpu dst lhs rhs
+  | `(mmixStmt| LDB $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm true .byte dst base offset
+  | `(mmixStmt| LDBU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm false .byte dst base offset
+  | `(mmixStmt| LDW $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm true .wyde dst base offset
+  | `(mmixStmt| LDWU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm false .wyde dst base offset
+  | `(mmixStmt| LDT $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm true .tetra dst base offset
+  | `(mmixStmt| LDTU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm false .tetra dst base offset
+  | `(mmixStmt| LDO $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm true .octa dst base offset
+  | `(mmixStmt| LDOU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm false .octa dst base offset
+  | `(mmixStmt| STB $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm true .byte src base offset
+  | `(mmixStmt| STBU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm false .byte src base offset
+  | `(mmixStmt| STW $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm true .wyde src base offset
+  | `(mmixStmt| STWU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm false .wyde src base offset
+  | `(mmixStmt| STT $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm true .tetra src base offset
+  | `(mmixStmt| STTU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm false .tetra src base offset
+  | `(mmixStmt| STO $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm true .octa src base offset
+  | `(mmixStmt| STOU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm false .octa src base offset
+  | `(mmixStmt| GET $dst:mmixReg, $src:mmixSpecReg) => do
+      let dst ← regTerm dst
+      let src ← specRegTerm src
+      `(Statement.instruction (Instruction.get $dst $src))
+  | `(mmixStmt| PUT $dst:mmixSpecReg, $src:mmixSrc) => do
+      let dst ← specRegTerm dst
+      let src ← srcTerm src
+      `(Statement.instruction (Instruction.put $dst $src))
+  | `(mmixStmt| JMP $target:mmixTarget) => do
+      let target ← targetTerm target
+      `(Statement.instruction (Instruction.jmp $target))
+  | `(mmixStmt| BZ $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.zero reg target
+  | `(mmixStmt| BNZ $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.nonzero reg target
+  | `(mmixStmt| PBZ $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.zero reg target
+  | `(mmixStmt| PBNZ $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.nonzero reg target
+  | `(mmixStmt| SWYM) =>
+      `(Statement.instruction Instruction.swym)
+  | stx => Macro.throwErrorAt stx "unsupported MMIX statement"
+
+macro_rules
+  | `([mmix| $[$stmts:mmixStmt];* ]) => do
+      let stmtTerms ← stmts.mapM stmtTerm
+      `(([$[$stmtTerms],*] : Program))
+
+end KnuthMmix
