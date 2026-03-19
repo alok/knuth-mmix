@@ -88,10 +88,22 @@ syntax "STOU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "GET" mmixReg ", " mmixSpecReg : mmixStmt
 syntax "PUT" mmixSpecReg ", " mmixSrc : mmixStmt
 syntax "JMP" mmixTarget : mmixStmt
+syntax "BN" mmixReg ", " mmixTarget : mmixStmt
 syntax "BZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "BP" mmixReg ", " mmixTarget : mmixStmt
+syntax "BOD" mmixReg ", " mmixTarget : mmixStmt
+syntax "BNN" mmixReg ", " mmixTarget : mmixStmt
 syntax "BNZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "BNP" mmixReg ", " mmixTarget : mmixStmt
+syntax "BEV" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBN" mmixReg ", " mmixTarget : mmixStmt
 syntax "PBZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBP" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBOD" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBNN" mmixReg ", " mmixTarget : mmixStmt
 syntax "PBNZ" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBNP" mmixReg ", " mmixTarget : mmixStmt
+syntax "PBEV" mmixReg ", " mmixTarget : mmixStmt
 syntax "SWYM" : mmixStmt
 
 /-- Quasiquote a semicolon-delimited fragment of MMIX assembly into a `Program`. -/
@@ -154,6 +166,9 @@ private def widthTerm : Memory.Width → MacroM (TSyntax `term)
   | .tetra => `(Memory.Width.tetra)
   | .octa => `(Memory.Width.octa)
 
+private def instructionProgram (instruction : TSyntax `term) : MacroM (TSyntax `term) :=
+  `(([Statement.instruction $instruction] : Program))
+
 private def loadTerm (signed : Bool) (width : Memory.Width)
     (dst base : TSyntax `mmixReg) (offset : TSyntax `mmixSrc) : MacroM (TSyntax `term) :=
   do
@@ -161,7 +176,7 @@ private def loadTerm (signed : Bool) (width : Memory.Width)
     let dst ← regTerm dst
     let base ← regTerm base
     let offset ← srcTerm offset
-    `(Statement.instruction (Instruction.load $(quote signed) $width $dst $base $offset))
+    instructionProgram (← `(Instruction.load $(quote signed) $width $dst $base $offset))
 
 private def storeTerm (signed : Bool) (width : Memory.Width)
     (src base : TSyntax `mmixReg) (offset : TSyntax `mmixSrc) : MacroM (TSyntax `term) :=
@@ -170,14 +185,20 @@ private def storeTerm (signed : Bool) (width : Memory.Width)
     let src ← regTerm src
     let base ← regTerm base
     let offset ← srcTerm offset
-    `(Statement.instruction (Instruction.store $(quote signed) $width $src $base $offset))
+    instructionProgram (← `(Instruction.store $(quote signed) $width $src $base $offset))
 
 private def setWydeStmt (ctorName : Name) (dst : TSyntax `mmixReg) (imm : TSyntax `num) :
     MacroM (TSyntax `term) := do
   let dst ← regTerm dst
   let immNat := imm.getNat
   let ctor := mkIdent ctorName
-  `(Statement.instruction ($ctor $dst (wydeLit $(quote immNat))))
+  instructionProgram (← `($ctor $dst (wydeLit $(quote immNat))))
+
+private def setLiteralStmt (dst : TSyntax `mmixReg) (imm : TSyntax `num) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let immNat := imm.getNat
+  `(Program.materialize $dst (octaLit $(quote immNat)))
 
 private def binaryStmt (ctorName : Name) (dst lhs : TSyntax `mmixReg) (rhs : TSyntax `mmixSrc) :
     MacroM (TSyntax `term) := do
@@ -185,24 +206,24 @@ private def binaryStmt (ctorName : Name) (dst lhs : TSyntax `mmixReg) (rhs : TSy
   let lhs ← regTerm lhs
   let rhs ← srcTerm rhs
   let ctor := mkIdent ctorName
-  `(Statement.instruction (Instruction.binary $ctor $dst $lhs $rhs))
+  instructionProgram (← `(Instruction.binary $ctor $dst $lhs $rhs))
 
 private def branchStmt (probable : Bool) (condName : Name)
     (reg : TSyntax `mmixReg) (target : TSyntax `mmixTarget) : MacroM (TSyntax `term) := do
   let reg ← regTerm reg
   let target ← targetTerm target
   let cond := mkIdent condName
-  `(Statement.instruction (Instruction.branch $(quote probable) $cond $reg $target))
+  instructionProgram (← `(Instruction.branch $(quote probable) $cond $reg $target))
 
 private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
   | `(mmixStmt| $label:ident :) => do
-      `(Statement.label $(quote label.getId.toString))
+      `(([Statement.label $(quote label.getId.toString)] : Program))
   | `(mmixStmt| SET $dst:mmixReg, $src:mmixReg) => do
       let dst ← regTerm dst
       let src ← regTerm src
-      `(Statement.instruction (Instruction.set $dst $src))
+      instructionProgram (← `(Instruction.set $dst $src))
   | `(mmixStmt| SET $dst:mmixReg, $imm:num) =>
-      setWydeStmt ``Instruction.setl dst imm
+      setLiteralStmt dst imm
   | `(mmixStmt| SETL $dst:mmixReg, $imm:num) =>
       setWydeStmt ``Instruction.setl dst imm
   | `(mmixStmt| SETML $dst:mmixReg, $imm:num) =>
@@ -272,29 +293,53 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
   | `(mmixStmt| GET $dst:mmixReg, $src:mmixSpecReg) => do
       let dst ← regTerm dst
       let src ← specRegTerm src
-      `(Statement.instruction (Instruction.get $dst $src))
+      instructionProgram (← `(Instruction.get $dst $src))
   | `(mmixStmt| PUT $dst:mmixSpecReg, $src:mmixSrc) => do
       let dst ← specRegTerm dst
       let src ← srcTerm src
-      `(Statement.instruction (Instruction.put $dst $src))
+      instructionProgram (← `(Instruction.put $dst $src))
   | `(mmixStmt| JMP $target:mmixTarget) => do
       let target ← targetTerm target
-      `(Statement.instruction (Instruction.jmp $target))
+      instructionProgram (← `(Instruction.jmp $target))
+  | `(mmixStmt| BN $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.negative reg target
   | `(mmixStmt| BZ $reg:mmixReg, $target:mmixTarget) =>
       branchStmt false ``BranchCondition.zero reg target
+  | `(mmixStmt| BP $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.positive reg target
+  | `(mmixStmt| BOD $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.odd reg target
+  | `(mmixStmt| BNN $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.nonnegative reg target
   | `(mmixStmt| BNZ $reg:mmixReg, $target:mmixTarget) =>
       branchStmt false ``BranchCondition.nonzero reg target
+  | `(mmixStmt| BNP $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.nonpositive reg target
+  | `(mmixStmt| BEV $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt false ``BranchCondition.even reg target
+  | `(mmixStmt| PBN $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.negative reg target
   | `(mmixStmt| PBZ $reg:mmixReg, $target:mmixTarget) =>
       branchStmt true ``BranchCondition.zero reg target
+  | `(mmixStmt| PBP $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.positive reg target
+  | `(mmixStmt| PBOD $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.odd reg target
+  | `(mmixStmt| PBNN $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.nonnegative reg target
   | `(mmixStmt| PBNZ $reg:mmixReg, $target:mmixTarget) =>
       branchStmt true ``BranchCondition.nonzero reg target
-  | `(mmixStmt| SWYM) =>
-      `(Statement.instruction Instruction.swym)
+  | `(mmixStmt| PBNP $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.nonpositive reg target
+  | `(mmixStmt| PBEV $reg:mmixReg, $target:mmixTarget) =>
+      branchStmt true ``BranchCondition.even reg target
+  | `(mmixStmt| SWYM) => do
+      instructionProgram (← `(Instruction.swym))
   | stx => Macro.throwErrorAt stx "unsupported MMIX statement"
 
 macro_rules
   | `([mmix| $[$stmts:mmixStmt];* ]) => do
       let stmtTerms ← stmts.mapM stmtTerm
-      `(([$[$stmtTerms],*] : Program))
+      `(((([$[$stmtTerms],*] : List Program).flatten) : Program))
 
 end KnuthMmix

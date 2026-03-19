@@ -22,6 +22,23 @@ def encodeForwardBranchOk : Bool := match encodeForwardBranch with
 example : encodeForwardBranchOk = true := by
   native_decide
 
+def encodeExtendedBranches : Except String (Array Tetra) :=
+  Program.encode [mmix|
+    BN $1, neg;
+    PBEV $2, even;
+    neg:;
+    SWYM;
+    even:;
+    SWYM
+  ]
+
+def encodeExtendedBranchesOk : Bool := match encodeExtendedBranches with
+    | .ok words => words == #[0x40010002#32, 0x5E020002#32, 0xFD000000#32, 0xFD000000#32]
+    | .error _ => false
+
+example : encodeExtendedBranchesOk = true := by
+  native_decide
+
 def literalRoundTrip : Except String Octa := do
   let assembled ← Program.assemble (Program.materialize (regLit 7) 0x123456789ABCDEF0#64)
   let machine ← Machine.run 8 assembled {}
@@ -32,6 +49,30 @@ def literalRoundTripOk : Bool := match literalRoundTrip with
     | .error _ => false
 
 example : literalRoundTripOk = true := by
+  native_decide
+
+def setPseudoRoundTrip : Except String Octa := do
+  let assembled ← Program.assemble [mmix| SET $7, 0x123456789ABCDEF0; SWYM]
+  let machine ← Machine.run 8 assembled {}
+  pure <| machine.readReg (regLit 7)
+
+def setPseudoRoundTripOk : Bool := match setPseudoRoundTrip with
+    | .ok value => value == 0x123456789ABCDEF0#64
+    | .error _ => false
+
+example : setPseudoRoundTripOk = true := by
+  native_decide
+
+def specialRegisterRoundTrip : Except String Octa := do
+  let assembled ← Program.assemble [mmix| PUT rQ, 0x7F; GET $5, rQ; SWYM]
+  let machine ← Machine.run 8 assembled {}
+  pure <| machine.readReg (regLit 5)
+
+def specialRegisterRoundTripOk : Bool := match specialRegisterRoundTrip with
+    | .ok value => value == 0x7F#64
+    | .error _ => false
+
+example : specialRegisterRoundTripOk = true := by
   native_decide
 
 def memoryRoundTripProgram : Program := [mmix|

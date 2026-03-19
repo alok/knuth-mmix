@@ -73,8 +73,9 @@ def runCopyAndCompare : Except String (Octa × Octa) := do
 For a pure encoding pass, use `Program.encode`. For full execution, assemble first and then run the
 resulting `AssembledProgram`.
 
-If you want to materialize a full 64-bit literal, prefer `Program.materialize`. In the current
-quasiquoter, `SET $r, n` is shorthand for `SETL`, so it only writes the low 16 bits.
+`SET $r, n` behaves like an assembler pseudo-instruction and expands to the wyde-lane sequence
+needed to materialize the full 64-bit literal. If you want the same behavior directly from Lean,
+use `Program.materialize`.
 
 ## What Is Modeled
 
@@ -99,8 +100,9 @@ The `[mmix| ... ]` quasiquoter currently accepts:
 - integer and bitwise operations: `ADDU`, `SUBU`, `OR`, `AND`, `XOR`, `SL`, `SRU`, `CMP`, `CMPU`
 - loads: `LDB`, `LDBU`, `LDW`, `LDWU`, `LDT`, `LDTU`, `LDO`, `LDOU`
 - stores: `STB`, `STBU`, `STW`, `STWU`, `STT`, `STTU`, `STO`, `STOU`
-- special-register and control flow instructions: `GET`, `PUT`, `JMP`, `BZ`, `BNZ`, `PBZ`,
-  `PBNZ`, `SWYM`
+- special-register and control flow instructions: `GET`, `PUT`, `JMP`, `BN`, `BZ`, `BP`, `BOD`,
+  `BNN`, `BNZ`, `BNP`, `BEV`, plus probable variants `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`,
+  `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
 - labels written as `label:`
 
 The lower-level `Instruction` API exposes slightly more than the quasiquoter, including the full
