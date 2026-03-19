@@ -1,7 +1,10 @@
 name = "knuth-mmix"
 version = "0.1.0"
 defaultTargets = ["KnuthMmix"]
-description = "A BitVec-backed Lean EDSL and executable core for Knuth's MMIX instruction set."
+authors = ["Alok Singh"]
+description = "Lean 4 package for assembling and executing a BitVec-backed subset of Knuth's MMIX ISA."
+homepage = "https://github.com/alok/knuth-mmix"
+repository = "https://github.com/alok/knuth-mmix"
 keywords = ["lean", "dsl", "mmix", "assembly", "bitvec", "architecture"]
 license = "MIT"
 reservoir = true

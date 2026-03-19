@@ -1,29 +1,48 @@
 # knuth-mmix
 
-`knuth-mmix` is a Lean 4 package that models a useful executable slice of Donald Knuth's MMIX
-architecture as an embedded DSL.
+[![CI](https://github.com/alok/knuth-mmix/actions/workflows/lean_action_ci.yml/badge.svg)](https://github.com/alok/knuth-mmix/actions/workflows/lean_action_ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Lean](https://img.shields.io/badge/Lean-4.28.0-0b69c7)](https://github.com/leanprover/lean4)
 
-The package is centered around Lean's `BitVec` type:
+`knuth-mmix` is a Lean 4 package for assembling and executing a useful, typed slice of Donald
+Knuth's MMIX architecture. It combines:
 
-- `Byte`, `Wyde`, `Tetra`, and `Octa` are direct MMIX word-size aliases.
-- registers are addressed by 8-bit register numbers (`$0` through `$255`).
-- memory is a sparse big-endian byte store.
-- the assembler and evaluator work with fixed-width MMIX encodings instead of ad hoc integers.
+- `BitVec`-backed MMIX word, register, and address types
+- a label-aware assembler that emits real 32-bit MMIX instruction words
+- a small executable machine semantics for running assembled programs inside Lean
+- a `[mmix| ... ]` quasiquoter for writing assembly fragments directly in Lean code
 
-## Current scope
+The package is aimed at lightweight ISA experiments, executable examples, and formal work where it
+is useful to stay close to actual MMIX encodings without dropping into ad hoc integers.
 
-This initial package includes:
+## Features
 
-- a BitVec-based machine state and sparse memory model
-- label-aware assembly into real 32-bit MMIX instruction words for an initial subset
-- executable semantics for arithmetic, logic, loads/stores, jumps, branches, and `GET`/`PUT`
-- a small quasiquoter for assembly fragments
-- example checks that compile as part of the library
+- typed MMIX sizes: `Byte`, `Wyde`, `Tetra`, `Octa`, `Register`, and `Address`
+- sparse big-endian memory with MMIX-style alignment rounding
+- instruction encoding for a practical subset of MMIX integer, memory, control-flow, and
+  special-register operations
+- executable semantics for assembled programs via `Machine.step` and `Machine.run`
+- helper routines such as `Program.materialize` for constructing 64-bit literals from wyde lanes
+- build-time examples that check encoding and execution behavior
 
-The executable model deliberately keeps the general register file flat. It does **not** yet model
-Knuth's local-register stack discipline (`rL`, `rO`, `rS`, `PUSHJ`, `POP`, traps, etc.).
+## Installation
 
-## Example
+Add the dependency to your `lakefile.toml`:
+
+```toml
+[[require]]
+name = "knuth-mmix"
+git = "https://github.com/alok/knuth-mmix"
+rev = "main"
+```
+
+Then import the umbrella module:
+
+```lean
+import KnuthMmix
+```
+
+## Quick Start
 
 ```lean
 import KnuthMmix
@@ -45,33 +64,84 @@ def copyAndCompare : Program := [mmix|
   SWYM
 ]
 
-def runCopyAndCompare : Except String Machine := do
+def runCopyAndCompare : Except String (Octa × Octa) := do
   let assembled ← Program.assemble copyAndCompare
-  Machine.run 16 assembled {}
+  let machine ← Machine.run 16 assembled {}
+  pure (machine.readReg (regLit 2), machine.readReg (regLit 4))
 ```
 
-## Layout
+For a pure encoding pass, use `Program.encode`. For full execution, assemble first and then run the
+resulting `AssembledProgram`.
 
-- `KnuthMmix/Word.lean`: MMIX word sizes, lane helpers, big-endian byte packing
-- `KnuthMmix/Memory.lean`: sparse aligned memory operations
-- `KnuthMmix/Instruction.lean`: instruction AST, label assembly, opcode encoding
-- `KnuthMmix/Machine.lean`: executable machine semantics
+If you want to materialize a full 64-bit literal, prefer `Program.materialize`. In the current
+quasiquoter, `SET $r, n` is shorthand for `SETL`, so it only writes the low 16 bits.
+
+## What Is Modeled
+
+The current executable model covers:
+
+- a flat file of 256 general-purpose registers (`$0` through `$255`)
+- all 32 MMIX special registers as named values for `GET` and `PUT`
+- sparse byte-addressed memory with big-endian load/store behavior
+- label resolution and relative branch/jump encoding
+- a fuel-bounded small-step evaluator
+
+The model intentionally does **not** yet implement Knuth's local-register stack discipline or the
+full operating-environment behavior around `rL`, `rO`, `rS`, `PUSHJ`, `POP`, traps, interrupts, or
+the broader MMIX instruction set.
+
+## Supported Surface Area
+
+The `[mmix| ... ]` quasiquoter currently accepts:
+
+- data movement and literal construction: `SET`, `SETL`, `SETML`, `SETMH`, `SETH`, `INCL`,
+  `INCML`, `INCMH`, `INCH`
+- integer and bitwise operations: `ADDU`, `SUBU`, `OR`, `AND`, `XOR`, `SL`, `SRU`, `CMP`, `CMPU`
+- loads: `LDB`, `LDBU`, `LDW`, `LDWU`, `LDT`, `LDTU`, `LDO`, `LDOU`
+- stores: `STB`, `STBU`, `STW`, `STWU`, `STT`, `STTU`, `STO`, `STOU`
+- special-register and control flow instructions: `GET`, `PUT`, `JMP`, `BZ`, `BNZ`, `PBZ`,
+  `PBNZ`, `SWYM`
+- labels written as `label:`
+
+The lower-level `Instruction` API exposes slightly more than the quasiquoter, including the full
+set of encoded branch conditions (`negative`, `zero`, `positive`, `odd`, `nonnegative`,
+`nonzero`, `nonpositive`, `even`).
+
+## Semantics Notes
+
+- Unwritten memory reads back as zero.
+- Memory accesses round the address down to the natural width alignment, following MMIX behavior for
+  these operations.
+- `Machine.run fuel program machine` stops when either fuel is exhausted or execution falls off the
+  end of the assembled code, at which point the machine is marked halted.
+- Branch and jump targets are resolved against assembled labels, and encoded using MMIX relative
+  offsets.
+
+## Project Layout
+
+- `KnuthMmix/Word.lean`: MMIX word sizes, lane helpers, byte packing, comparisons, alignment
+- `KnuthMmix/Register.lean`: special-register enumeration and encodings
+- `KnuthMmix/Memory.lean`: sparse memory model plus signed and unsigned loads/stores
+- `KnuthMmix/Instruction.lean`: instruction AST, label assembly, and opcode encoding
+- `KnuthMmix/Machine.lean`: executable machine state and operational semantics
 - `KnuthMmix/Syntax.lean`: `[mmix| ... ]` quasiquoter
-- `KnuthMmix/Examples.lean`: build-time examples
+- `KnuthMmix/Examples.lean`: executable examples checked at build time
 
-## Building
+## Development
+
+Build the package with:
 
 ```bash
-lake build
+uv run lake build
 ```
 
-## Reservoir
+GitHub Actions runs the same Lean build on pushes and pull requests.
 
-The package is configured for Reservoir indexing:
+## Roadmap
 
-- `lake-manifest.json` is generated at the repo root
-- the package declares an OSI-approved SPDX license
-- the README and package metadata are in place
+Likely next steps for the package are:
 
-Actual inclusion on <https://reservoir.lean-lang.org/> still depends on the repository being pushed
-to a public GitHub repo that satisfies Reservoir's current indexing requirements.
+- more MMIX instructions and assembler forms
+- fuller control-flow support around the local-register stack
+- trap and operating-system-facing behavior
+- higher-level example programs and regression tests
