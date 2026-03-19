@@ -11,12 +11,25 @@ inductive Source
   deriving DecidableEq, Repr, Inhabited
 
 inductive BinaryOp
+  | add
   | addu
+  | addu2
+  | addu4
+  | addu8
+  | addu16
+  | sub
   | subu
   | or
+  | orn
+  | nor
   | and
+  | andn
+  | nand
   | xor
+  | nxor
   | sl
+  | slu
+  | sr
   | sru
   | cmp
   | cmpu
@@ -42,12 +55,18 @@ inductive Instruction
   | set (dst src : Register)
   | setWyde (lane : WydeLane) (dst : Register) (imm : Wyde)
   | incWyde (lane : WydeLane) (dst : Register) (imm : Wyde)
+  | orWyde (lane : WydeLane) (dst : Register) (imm : Wyde)
+  | andnWyde (lane : WydeLane) (dst : Register) (imm : Wyde)
   | binary (op : BinaryOp) (dst lhs : Register) (rhs : Source)
+  | neg (unsigned : Bool) (dst : Register) (imm : Byte) (rhs : Source)
+  | conditionalSet (zeroElse : Bool) (cond : BranchCondition) (dst reg : Register) (src : Source)
   | load (signed : Bool) (width : Memory.Width) (dst base : Register) (offset : Source)
   | store (signed : Bool) (width : Memory.Width) (src base : Register) (offset : Source)
   | get (dst : Register) (src : SpecialRegister)
   | put (dst : SpecialRegister) (src : Source)
+  | geta (dst : Register) (target : TargetRef)
   | jmp (target : TargetRef)
+  | go (dst base : Register) (offset : Source)
   | branch (probable : Bool) (cond : BranchCondition) (reg : Register) (target : TargetRef)
   | swym
   deriving DecidableEq, Repr, Inhabited
@@ -64,6 +83,16 @@ def incmh (dst : Register) (imm : Wyde) : Instruction := .incWyde .mediumHigh ds
 def incml (dst : Register) (imm : Wyde) : Instruction := .incWyde .mediumLow dst imm
 def incl (dst : Register) (imm : Wyde) : Instruction := .incWyde .low dst imm
 
+def orh (dst : Register) (imm : Wyde) : Instruction := .orWyde .high dst imm
+def ormh (dst : Register) (imm : Wyde) : Instruction := .orWyde .mediumHigh dst imm
+def orml (dst : Register) (imm : Wyde) : Instruction := .orWyde .mediumLow dst imm
+def orl (dst : Register) (imm : Wyde) : Instruction := .orWyde .low dst imm
+
+def andnh (dst : Register) (imm : Wyde) : Instruction := .andnWyde .high dst imm
+def andnmh (dst : Register) (imm : Wyde) : Instruction := .andnWyde .mediumHigh dst imm
+def andnml (dst : Register) (imm : Wyde) : Instruction := .andnWyde .mediumLow dst imm
+def andnl (dst : Register) (imm : Wyde) : Instruction := .andnWyde .low dst imm
+
 private def pack (op x y z : Byte) : Tetra :=
   tetraLit (fromBigEndianBytes [op, x, y, z]).toNat
 
@@ -74,6 +103,52 @@ private def encodeFormat2 (regOpcode immOpcode dst lhs : Register) (rhs : Source
   match rhs with
   | .reg rhs => pack regOpcode dst lhs rhs
   | .imm rhs => pack immOpcode dst lhs rhs
+
+private def laneOffset : WydeLane → Nat
+  | .high => 0
+  | .mediumHigh => 1
+  | .mediumLow => 2
+  | .low => 3
+
+private def branchCondOffset : BranchCondition → Nat
+  | .negative => 0
+  | .zero => 1
+  | .positive => 2
+  | .odd => 3
+  | .nonnegative => 4
+  | .nonzero => 5
+  | .nonpositive => 6
+  | .even => 7
+
+private def binaryCodes : BinaryOp → Byte × Byte
+  | .add => (0x20, 0x21)
+  | .addu => (0x22, 0x23)
+  | .addu2 => (0x28, 0x29)
+  | .addu4 => (0x2A, 0x2B)
+  | .addu8 => (0x2C, 0x2D)
+  | .addu16 => (0x2E, 0x2F)
+  | .sub => (0x24, 0x25)
+  | .subu => (0x26, 0x27)
+  | .or => (0xC0, 0xC1)
+  | .orn => (0xC2, 0xC3)
+  | .nor => (0xC4, 0xC5)
+  | .xor => (0xC6, 0xC7)
+  | .and => (0xC8, 0xC9)
+  | .andn => (0xCA, 0xCB)
+  | .nand => (0xCC, 0xCD)
+  | .nxor => (0xCE, 0xCF)
+  | .sl => (0x38, 0x39)
+  | .slu => (0x3A, 0x3B)
+  | .sr => (0x3C, 0x3D)
+  | .sru => (0x3E, 0x3F)
+  | .cmp => (0x30, 0x31)
+  | .cmpu => (0x32, 0x33)
+
+private def wydeOpcodeBase : WydeLane → Nat → Byte :=
+  fun lane base => byteLit (base + laneOffset lane)
+
+private def condOpcode : Nat → BranchCondition → Bool → Byte :=
+  fun base cond alt => byteLit (base + 2 * branchCondOffset cond + (if alt then 1 else 0))
 
 private def encodeRel (bits : Nat) (pc target : Address) : Except String (Bool × Nat) := do
   let deltaBytes := Int.ofNat target.toNat - Int.ofNat pc.toNat
@@ -112,35 +187,27 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
       pure <| encodeFormat2 0xC0 0xC1 dst src (.imm 0)
   | .setWyde lane dst imm =>
       let (y, z) := splitWyde imm
-      let op :=
-        match lane with
-        | .high => 0xE0
-        | .mediumHigh => 0xE1
-        | .mediumLow => 0xE2
-        | .low => 0xE3
-      pure <| pack op dst y z
+      pure <| pack (wydeOpcodeBase lane 0xE0) dst y z
   | .incWyde lane dst imm =>
       let (y, z) := splitWyde imm
-      let op :=
-        match lane with
-        | .high => 0xE4
-        | .mediumHigh => 0xE5
-        | .mediumLow => 0xE6
-        | .low => 0xE7
-      pure <| pack op dst y z
+      pure <| pack (wydeOpcodeBase lane 0xE4) dst y z
+  | .orWyde lane dst imm =>
+      let (y, z) := splitWyde imm
+      pure <| pack (wydeOpcodeBase lane 0xE8) dst y z
+  | .andnWyde lane dst imm =>
+      let (y, z) := splitWyde imm
+      pure <| pack (wydeOpcodeBase lane 0xEC) dst y z
   | .binary op dst lhs rhs =>
-      let codes :=
-        match op with
-        | .addu => (0x22, 0x23)
-        | .subu => (0x26, 0x27)
-        | .or => (0xC0, 0xC1)
-        | .and => (0xC8, 0xC9)
-        | .xor => (0xC6, 0xC7)
-        | .sl => (0x38, 0x39)
-        | .sru => (0x3E, 0x3F)
-        | .cmp => (0x30, 0x31)
-        | .cmpu => (0x32, 0x33)
+      let codes := binaryCodes op
       pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
+  | .neg unsigned dst imm rhs =>
+      let codes := if unsigned then (0x36, 0x37) else (0x34, 0x35)
+      pure <| encodeFormat2 codes.1 codes.2 dst imm rhs
+  | .conditionalSet zeroElse cond dst reg src =>
+      let base := if zeroElse then 0x70 else 0x60
+      let op := match src with | .reg _ => condOpcode base cond false | .imm _ => condOpcode base cond true
+      let z := match src with | .reg r => r | .imm imm => imm
+      pure <| pack op dst reg z
   | .load signed width dst base offset =>
       let codes :=
         match width, signed with
@@ -171,48 +238,23 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
       let op := match src with | .reg _ => 0xF6 | .imm _ => 0xF7
       let z := match src with | .reg r => r | .imm imm => imm
       pure <| pack op dst.code 0 z
+  | .geta dst target =>
+      let addr ← resolveTarget labels pc target
+      let (backward, imm) ← encodeRel 16 pc addr
+      let op := if backward then 0xF5 else 0xF4
+      pure <| pack op dst (byteLit (imm >>> 8)) (byteLit imm)
   | .jmp target =>
       let addr ← resolveTarget labels pc target
       let (backward, imm) ← encodeRel 24 pc addr
       let op := if backward then 0xF1 else 0xF0
       pure <| pack op (byteLit (imm >>> 16)) (byteLit (imm >>> 8)) (byteLit imm)
+  | .go dst base offset =>
+      pure <| encodeFormat2 0x9E 0x9F dst base offset
   | .branch probable cond reg target =>
       let addr ← resolveTarget labels pc target
       let (backward, imm) ← encodeRel 16 pc addr
-      let op :=
-        match probable, cond, backward with
-        | false, .negative, false => 0x40
-        | false, .negative, true => 0x41
-        | false, .zero, false => 0x42
-        | false, .zero, true => 0x43
-        | false, .positive, false => 0x44
-        | false, .positive, true => 0x45
-        | false, .odd, false => 0x46
-        | false, .odd, true => 0x47
-        | false, .nonnegative, false => 0x48
-        | false, .nonnegative, true => 0x49
-        | false, .nonzero, false => 0x4A
-        | false, .nonzero, true => 0x4B
-        | false, .nonpositive, false => 0x4C
-        | false, .nonpositive, true => 0x4D
-        | false, .even, false => 0x4E
-        | false, .even, true => 0x4F
-        | true, .negative, false => 0x50
-        | true, .negative, true => 0x51
-        | true, .zero, false => 0x52
-        | true, .zero, true => 0x53
-        | true, .positive, false => 0x54
-        | true, .positive, true => 0x55
-        | true, .odd, false => 0x56
-        | true, .odd, true => 0x57
-        | true, .nonnegative, false => 0x58
-        | true, .nonnegative, true => 0x59
-        | true, .nonzero, false => 0x5A
-        | true, .nonzero, true => 0x5B
-        | true, .nonpositive, false => 0x5C
-        | true, .nonpositive, true => 0x5D
-        | true, .even, false => 0x5E
-        | true, .even, true => 0x5F
+      let base := if probable then 0x50 else 0x40
+      let op := condOpcode base cond backward
       pure <| pack op reg (byteLit (imm >>> 8)) (byteLit imm)
   | .swym =>
       pure <| pack 0xFD 0 0 0

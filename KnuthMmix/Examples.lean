@@ -39,6 +39,24 @@ def encodeExtendedBranchesOk : Bool := match encodeExtendedBranches with
 example : encodeExtendedBranchesOk = true := by
   native_decide
 
+def encodeExtendedIntegerSurface : Except String (Array Tetra) :=
+  Program.encode [mmix|
+    GETA $4, target;
+    CSN $2, $1, 42;
+    ADDU4 $5, $4, 3;
+    GO $6, $4, 0;
+    target:;
+    SWYM
+  ]
+
+def encodeExtendedIntegerSurfaceOk : Bool := match encodeExtendedIntegerSurface with
+    | .ok words =>
+        words == #[0xF4040004#32, 0x6102012A#32, 0x2B050403#32, 0x9F060400#32, 0xFD000000#32]
+    | .error _ => false
+
+example : encodeExtendedIntegerSurfaceOk = true := by
+  native_decide
+
 def literalRoundTrip : Except String Octa := do
   let assembled ← Program.assemble (Program.materialize (regLit 7) 0x123456789ABCDEF0#64)
   let machine ← Machine.run 8 assembled {}
@@ -73,6 +91,87 @@ def specialRegisterRoundTripOk : Bool := match specialRegisterRoundTrip with
     | .error _ => false
 
 example : specialRegisterRoundTripOk = true := by
+  native_decide
+
+def wydePatchRoundTrip : Except String Octa := do
+  let assembled ← Program.assemble [mmix|
+    SET $0, 0x1234000011112222;
+    ORMH $0, 0x00FF;
+    ANDNML $0, 0x1111;
+    SWYM
+  ]
+  let machine ← Machine.run 8 assembled {}
+  pure <| machine.readReg (regLit 0)
+
+def wydePatchRoundTripOk : Bool := match wydePatchRoundTrip with
+    | .ok value => value == 0x123400FF00002222#64
+    | .error _ => false
+
+example : wydePatchRoundTripOk = true := by
+  native_decide
+
+def integerOpsRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $1, 7;
+    ADDU4 $2, $1, 3;
+    NEG $3, 20, $2;
+    SR $4, $3, 2;
+    ANDN $5, $2, 0x0F;
+    NXOR $6, $5, 0xF0;
+    SWYM
+  ]
+  let machine ← Machine.run 12 assembled {}
+  pure
+    ( machine.readReg (regLit 2)
+    , machine.readReg (regLit 3)
+    , machine.readReg (regLit 4)
+    , machine.readReg (regLit 5)
+    , machine.readReg (regLit 6)
+    )
+
+def integerOpsRoundTripOk : Bool := match integerOpsRoundTrip with
+    | .ok value =>
+        value =
+          ( 31#64
+          , 0xFFFFFFFFFFFFFFF5#64
+          , 0xFFFFFFFFFFFFFFFD#64
+          , 16#64
+          , 0xFFFFFFFFFFFFFF1F#64
+          )
+    | .error _ => false
+
+example : integerOpsRoundTripOk = true := by
+  native_decide
+
+def controlFlowRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $0, 5;
+    SUB $1, $0, 9;
+    CSN $2, $1, 42;
+    ZSP $3, $1, 77;
+    GETA $4, target;
+    GO $5, $4, 0;
+    fail:;
+    SETL $6, 1;
+    target:;
+    LDA $7, $4, 8;
+    SWYM
+  ]
+  let machine ← Machine.run 16 assembled {}
+  pure
+    ( machine.readReg (regLit 1)
+    , machine.readReg (regLit 2)
+    , machine.readReg (regLit 3)
+    , machine.readReg (regLit 4)
+    , machine.readReg (regLit 5)
+    , machine.readReg (regLit 7)
+    )
+
+def controlFlowRoundTripOk : Bool := match controlFlowRoundTrip with
+    | .ok value => value == (-4#64, 42#64, 0#64, 28#64, 24#64, 36#64)
+    | .error _ => false
+
+example : controlFlowRoundTripOk = true := by
   native_decide
 
 def memoryRoundTripProgram : Program := [mmix|

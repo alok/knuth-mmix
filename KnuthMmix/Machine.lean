@@ -47,12 +47,25 @@ def nextPc (machine : Machine) : Address := machine.pc + 4
 
 private def execBinary (op : BinaryOp) (lhs rhs : Octa) : Octa :=
   match op with
+  | .add => lhs + rhs
   | .addu => lhs + rhs
+  | .addu2 => (lhs <<< 1) + rhs
+  | .addu4 => (lhs <<< 2) + rhs
+  | .addu8 => (lhs <<< 3) + rhs
+  | .addu16 => (lhs <<< 4) + rhs
+  | .sub => lhs - rhs
   | .subu => lhs - rhs
   | .or => lhs ||| rhs
+  | .orn => lhs ||| ~~~rhs
+  | .nor => ~~~(lhs ||| rhs)
   | .and => lhs &&& rhs
+  | .andn => lhs &&& ~~~rhs
+  | .nand => ~~~(lhs &&& rhs)
   | .xor => lhs ^^^ rhs
+  | .nxor => ~~~(lhs ^^^ rhs)
   | .sl => lhs <<< rhs.toNat
+  | .slu => lhs <<< rhs.toNat
+  | .sr => lhs.sshiftRight rhs.toNat
   | .sru => lhs >>> rhs.toNat
   | .cmp => signedCompare lhs rhs
   | .cmpu => unsignedCompare lhs rhs
@@ -73,9 +86,25 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
         | .incWyde lane dst imm =>
             let value := machine.readReg dst + WydeLane.inject lane imm
             pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .orWyde lane dst imm =>
+            let value := machine.readReg dst ||| WydeLane.inject lane imm
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .andnWyde lane dst imm =>
+            let value := machine.readReg dst &&& ~~~(WydeLane.inject lane imm)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
         | .binary op dst lhs rhs =>
             let value := execBinary op (machine.readReg lhs) (machine.evalSource rhs)
             pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .neg _ dst imm rhs =>
+            let value := zeroExtendByte imm - machine.evalSource rhs
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .conditionalSet zeroElse cond dst reg src =>
+            if cond.holds (machine.readReg reg) then
+              pure { (machine.writeReg dst (machine.evalSource src)) with pc := fallthrough }
+            else if zeroElse then
+              pure { (machine.writeReg dst 0) with pc := fallthrough }
+            else
+              pure { machine with pc := fallthrough }
         | .load signed width dst base offset =>
             let addr := machine.readReg base + machine.evalSource offset
             let value :=
@@ -90,10 +119,16 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
             pure { (machine.writeReg dst (machine.readSpecial src)) with pc := fallthrough }
         | .put dst src =>
             pure { (machine.writeSpecial dst (machine.evalSource src)) with pc := fallthrough }
+        | .geta dst target =>
+            let addr ← Instruction.resolveTarget program.labels machine.pc target
+            pure { (machine.writeReg dst addr) with pc := fallthrough }
         | .jmp target =>
             let pc ←
               Instruction.resolveTarget program.labels machine.pc target
             pure { machine with pc }
+        | .go dst base offset =>
+            let pc := machine.readReg base + machine.evalSource offset
+            pure { (machine.writeReg dst fallthrough) with pc }
         | .branch _ cond reg target =>
             do
               if cond.holds (machine.readReg reg) then

@@ -19,8 +19,8 @@ is useful to stay close to actual MMIX encodings without dropping into ad hoc in
 
 - typed MMIX sizes: `Byte`, `Wyde`, `Tetra`, `Octa`, `Register`, and `Address`
 - sparse big-endian memory with MMIX-style alignment rounding
-- instruction encoding for a practical subset of MMIX integer, memory, control-flow, and
-  special-register operations
+- instruction encoding for a broad MMIX integer, memory, control-flow, address, and
+  special-register subset
 - executable semantics for assembled programs via `Machine.step` and `Machine.run`
 - helper routines such as `Program.materialize` for constructing 64-bit literals from wyde lanes
 - build-time examples that check encoding and execution behavior
@@ -96,18 +96,22 @@ the broader MMIX instruction set.
 The `[mmix| ... ]` quasiquoter currently accepts:
 
 - data movement and literal construction: `SET`, `SETL`, `SETML`, `SETMH`, `SETH`, `INCL`,
-  `INCML`, `INCMH`, `INCH`
-- integer and bitwise operations: `ADDU`, `SUBU`, `OR`, `AND`, `XOR`, `SL`, `SRU`, `CMP`, `CMPU`
+  `INCML`, `INCMH`, `INCH`, `ORL`, `ORML`, `ORMH`, `ORH`, `ANDNL`, `ANDNML`, `ANDNMH`, `ANDNH`
+- integer and bitwise operations: `ADD`, `ADDU`, `ADDU2`, `ADDU4`, `ADDU8`, `ADDU16`, `LDA`,
+  `SUB`, `SUBU`, `NEG`, `NEGU`, `OR`, `ORN`, `NOR`, `AND`, `ANDN`, `NAND`, `XOR`, `NXOR`,
+  `SL`, `SLU`, `SR`, `SRU`, `CMP`, `CMPU`
+- conditional register updates: `CSN`, `CSZ`, `CSP`, `CSOD`, `CSNN`, `CSNZ`, `CSNP`, `CSEV`,
+  `ZSN`, `ZSZ`, `ZSP`, `ZSOD`, `ZSNN`, `ZSNZ`, `ZSNP`, `ZSEV`
 - loads: `LDB`, `LDBU`, `LDW`, `LDWU`, `LDT`, `LDTU`, `LDO`, `LDOU`
 - stores: `STB`, `STBU`, `STW`, `STWU`, `STT`, `STTU`, `STO`, `STOU`
-- special-register and control flow instructions: `GET`, `PUT`, `JMP`, `BN`, `BZ`, `BP`, `BOD`,
-  `BNN`, `BNZ`, `BNP`, `BEV`, plus probable variants `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`,
-  `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
+- special-register and control flow instructions: `GET`, `PUT`, `GETA`, `JMP`, `GO`, `BN`, `BZ`,
+  `BP`, `BOD`, `BNN`, `BNZ`, `BNP`, `BEV`, plus probable variants `PBN`, `PBZ`, `PBP`, `PBOD`,
+  `PBNN`, `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
 - labels written as `label:`
 
-The lower-level `Instruction` API exposes slightly more than the quasiquoter, including the full
-set of encoded branch conditions (`negative`, `zero`, `positive`, `odd`, `nonnegative`,
-`nonzero`, `nonpositive`, `even`).
+The scaled-add instructions are spelled `ADDU2`, `ADDU4`, `ADDU8`, and `ADDU16` in the
+quasiquoter. This keeps the syntax robust inside Lean even though the MMIX manuals write the same
+operations as `2ADDU`, `4ADDU`, `8ADDU`, and `16ADDU`.
 
 ## Semantics Notes
 
@@ -141,9 +145,9 @@ GitHub Actions runs the same Lean build on pushes and pull requests.
 
 ## Roadmap
 
-Likely next steps for the package are:
+Major remaining gaps are:
 
-- more MMIX instructions and assembler forms
+- multiplication, division, and the more exotic bit-matrix instructions
+- floating-point instructions
 - fuller control-flow support around the local-register stack
 - trap and operating-system-facing behavior
-- higher-level example programs and regression tests
