@@ -67,6 +67,9 @@ inductive Instruction
   | geta (dst : Register) (target : TargetRef)
   | jmp (target : TargetRef)
   | go (dst base : Register) (offset : Source)
+  | pushj (dst : Register) (target : TargetRef)
+  | pushgo (dst base : Register) (offset : Source)
+  | pop (count : Byte) (offsetWords : Int)
   | branch (probable : Bool) (cond : BranchCondition) (reg : Register) (target : TargetRef)
   | swym
   deriving DecidableEq, Repr, Inhabited
@@ -149,6 +152,12 @@ private def wydeOpcodeBase : WydeLane → Nat → Byte :=
 
 private def condOpcode : Nat → BranchCondition → Bool → Byte :=
   fun base cond alt => byteLit (base + 2 * branchCondOffset cond + (if alt then 1 else 0))
+
+private def splitSigned16 (value : Int) : Except String (Byte × Byte) := do
+  if value < -(2 ^ 15 : Int) || value >= 2 ^ 16 then
+    throw s!"16-bit immediate offset {value} is out of range"
+  let bits : Wyde := BitVec.ofInt 16 value
+  pure (byteLit (bits.toNat >>> 8), byteLit bits.toNat)
 
 private def encodeRel (bits : Nat) (pc target : Address) : Except String (Bool × Nat) := do
   let deltaBytes := Int.ofNat target.toNat - Int.ofNat pc.toNat
@@ -250,6 +259,16 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
       pure <| pack op (byteLit (imm >>> 16)) (byteLit (imm >>> 8)) (byteLit imm)
   | .go dst base offset =>
       pure <| encodeFormat2 0x9E 0x9F dst base offset
+  | .pushj dst target =>
+      let addr ← resolveTarget labels pc target
+      let (backward, imm) ← encodeRel 16 pc addr
+      let op := if backward then 0xF3 else 0xF2
+      pure <| pack op dst (byteLit (imm >>> 8)) (byteLit imm)
+  | .pushgo dst base offset =>
+      pure <| encodeFormat2 0xBE 0xBF dst base offset
+  | .pop count offsetWords =>
+      let (y, z) ← splitSigned16 offsetWords
+      pure <| pack 0xF8 count y z
   | .branch probable cond reg target =>
       let addr ← resolveTarget labels pc target
       let (backward, imm) ← encodeRel 16 pc addr

@@ -81,15 +81,16 @@ use `Program.materialize`.
 
 The current executable model covers:
 
-- a flat file of 256 general-purpose registers (`$0` through `$255`)
+- local, marginal, and global general-purpose register behavior with `rL` and `rG`
+- a hidden register stack with executable `PUSHJ`, `PUSHGO`, and `POP`
 - all 32 MMIX special registers as named values for `GET` and `PUT`
 - sparse byte-addressed memory with big-endian load/store behavior
 - label resolution and relative branch/jump encoding
 - a fuel-bounded small-step evaluator
 
-The model intentionally does **not** yet implement Knuth's local-register stack discipline or the
-full operating-environment behavior around `rL`, `rO`, `rS`, `PUSHJ`, `POP`, traps, interrupts, or
-the broader MMIX instruction set.
+The model intentionally does **not** yet implement floating point, trips, traps, SAVE/UNSAVE,
+cache/system instructions, or the broader operating-environment behavior around interrupts and
+virtual memory.
 
 ## Supported Surface Area
 
@@ -105,8 +106,8 @@ The `[mmix| ... ]` quasiquoter currently accepts:
 - loads: `LDB`, `LDBU`, `LDW`, `LDWU`, `LDT`, `LDTU`, `LDO`, `LDOU`
 - stores: `STB`, `STBU`, `STW`, `STWU`, `STT`, `STTU`, `STO`, `STOU`
 - special-register and control flow instructions: `GET`, `PUT`, `GETA`, `JMP`, `GO`, `BN`, `BZ`,
-  `BP`, `BOD`, `BNN`, `BNZ`, `BNP`, `BEV`, plus probable variants `PBN`, `PBZ`, `PBP`, `PBOD`,
-  `PBNN`, `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
+  `PUSHJ`, `PUSHGO`, `POP`, `BP`, `BOD`, `BNN`, `BNZ`, `BNP`, `BEV`, plus probable variants
+  `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`, `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
 - labels written as `label:`
 
 The scaled-add instructions are spelled `ADDU2`, `ADDU4`, `ADDU8`, and `ADDU16` in the
@@ -149,5 +150,4 @@ Major remaining gaps are:
 
 - multiplication, division, and the more exotic bit-matrix instructions
 - floating-point instructions
-- fuller control-flow support around the local-register stack
 - trap and operating-system-facing behavior

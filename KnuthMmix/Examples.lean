@@ -57,6 +57,23 @@ def encodeExtendedIntegerSurfaceOk : Bool := match encodeExtendedIntegerSurface 
 example : encodeExtendedIntegerSurfaceOk = true := by
   native_decide
 
+def encodeRegisterStackSurface : Except String (Array Tetra) :=
+  Program.encode [mmix|
+    PUSHJ $1, callee;
+    GETA $40, callee;
+    PUSHGO $1, $40, 0;
+    callee:;
+    POP 1, 0
+  ]
+
+def encodeRegisterStackSurfaceOk : Bool := match encodeRegisterStackSurface with
+    | .ok words =>
+        words == #[0xF2010003#32, 0xF4280002#32, 0xBF012800#32, 0xF8010000#32]
+    | .error _ => false
+
+example : encodeRegisterStackSurfaceOk = true := by
+  native_decide
+
 def literalRoundTrip : Except String Octa := do
   let assembled ← Program.assemble (Program.materialize (regLit 7) 0x123456789ABCDEF0#64)
   let machine ← Machine.run 8 assembled {}
@@ -172,6 +189,64 @@ def controlFlowRoundTripOk : Bool := match controlFlowRoundTrip with
     | .error _ => false
 
 example : controlFlowRoundTripOk = true := by
+  native_decide
+
+def pushjPopRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $0, 10;
+    SETL $1, 20;
+    PUSHJ $1, callee;
+    GET $40, rL;
+    GET $41, rO;
+    GET $42, rS;
+    JMP done;
+    callee:;
+    SETL $0, 7;
+    POP 1, 0;
+    done:;
+    SWYM
+  ]
+  let machine ← Machine.run 24 assembled {}
+  pure
+    ( machine.readReg (regLit 0)
+    , machine.readReg (regLit 1)
+    , machine.readReg (regLit 40)
+    , machine.readReg (regLit 41)
+    , machine.readReg (regLit 42)
+    )
+
+def pushjPopRoundTripOk : Bool := match pushjPopRoundTrip with
+    | .ok value => value == (10#64, 7#64, 2#64, 0#64, 0#64)
+    | .error _ => false
+
+example : pushjPopRoundTripOk = true := by
+  native_decide
+
+def pushgoRoundTrip : Except String (Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $0, 3;
+    GETA $40, callee;
+    PUSHGO $1, $40, 0;
+    GET $41, rL;
+    JMP done;
+    callee:;
+    ADDU $0, $0, 9;
+    POP 1, 0;
+    done:;
+    SWYM
+  ]
+  let machine ← Machine.run 24 assembled {}
+  pure
+    ( machine.readReg (regLit 0)
+    , machine.readReg (regLit 1)
+    , machine.readReg (regLit 41)
+    )
+
+def pushgoRoundTripOk : Bool := match pushgoRoundTrip with
+    | .ok value => value == (3#64, 9#64, 2#64)
+    | .error _ => false
+
+example : pushgoRoundTripOk = true := by
   native_decide
 
 def memoryRoundTripProgram : Program := [mmix|

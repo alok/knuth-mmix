@@ -2,11 +2,15 @@ import KnuthMmix.Instruction
 
 namespace KnuthMmix
 
-/-- A deliberately compact executable MMIX model. It treats `$0`..`$255` as a flat register file
-instead of modeling Knuth's local-register stack discipline. -/
+/-- A compact executable MMIX model with local/global register semantics and a hidden register
+stack. It still omits larger subsystems such as trips, traps, floating point, and the full
+operating environment. -/
 structure Machine where
-  registers : Register → Octa := fun _ => 0
+  locals : Array Octa := #[]
+  globals : Register → Octa := fun _ => 0
+  registerStack : Array Octa := #[]
   special : SpecialRegister → Octa := fun _ => 0
+  globalThreshold : Nat := 32
   memory : Memory := {}
   pc : Address := 0
   halted : Bool := false
@@ -27,23 +31,122 @@ end BranchCondition
 
 namespace Machine
 
+private def setGlobal (globals : Register → Octa) (register : Register) (value : Octa) :
+    Register → Octa :=
+  fun r => if r = register then value else globals r
+
+private def stackCursor (machine : Machine) : Octa :=
+  octaLit (8 * machine.registerStack.size)
+
+private def extendLocals (machine : Machine) (count : Nat) : Machine :=
+  if count ≤ machine.locals.size then
+    machine
+  else
+    { machine with locals := machine.locals ++ Array.replicate (count - machine.locals.size) 0 }
+
+private def setLocalAt (machine : Machine) (index : Nat) (value : Octa) : Machine :=
+  if _h : index < machine.locals.size then
+    { machine with locals := machine.locals.set! index value }
+  else
+    machine
+
+private def setLocalCount (machine : Machine) (count : Nat) : Machine :=
+  if count ≤ machine.locals.size then
+    { machine with locals := machine.locals.extract 0 count }
+  else
+    { machine with locals := machine.locals ++ Array.replicate (count - machine.locals.size) 0 }
+
 def readReg (machine : Machine) (register : Register) : Octa :=
-  machine.registers register
+  let index := register.toNat
+  if h : index < machine.locals.size then
+    machine.locals[index]
+  else if index ≥ machine.globalThreshold then
+    machine.globals register
+  else
+    0
 
 def writeReg (machine : Machine) (register : Register) (value : Octa) : Machine :=
-  { machine with registers := fun r => if r = register then value else machine.registers r }
+  let index := register.toNat
+  if index < machine.locals.size then
+    machine.setLocalAt index value
+  else if index ≥ machine.globalThreshold then
+    { machine with globals := setGlobal machine.globals register value }
+  else
+    let machine := machine.extendLocals (index + 1)
+    machine.setLocalAt index value
 
 def readSpecial (machine : Machine) (register : SpecialRegister) : Octa :=
-  machine.special register
+  match register with
+  | .rL => octaLit machine.locals.size
+  | .rG => octaLit machine.globalThreshold
+  | .rO => machine.stackCursor
+  | .rS => machine.stackCursor
+  | _ => machine.special register
 
 def writeSpecial (machine : Machine) (register : SpecialRegister) (value : Octa) : Machine :=
-  { machine with special := fun r => if r = register then value else machine.special r }
+  match register with
+  | .rL =>
+      let count := min value.toNat machine.globalThreshold
+      machine.setLocalCount count
+  | .rG =>
+      let threshold := min 255 <| max 32 <| max machine.locals.size value.toNat
+      { machine with globalThreshold := threshold }
+  | .rO | .rS =>
+      machine
+  | _ =>
+      { machine with special := fun r => if r = register then value else machine.special r }
 
 def evalSource (machine : Machine) : Source → Octa
   | .reg register => machine.readReg register
   | .imm value => zeroExtendByte value
 
 def nextPc (machine : Machine) : Address := machine.pc + 4
+
+private def alignedInstructionTarget (addr : Address) : Address :=
+  alignDown addr 4
+
+private def localPushCount (machine : Machine) (register : Register) : Nat × Machine :=
+  let x := register.toNat
+  if x < machine.globalThreshold then
+    let machine := machine.extendLocals (x + 1)
+    (x, machine)
+  else
+    (machine.locals.size, machine)
+
+private def pushFrame (machine : Machine) (count : Nat) : Machine :=
+  let saved := machine.locals.extract 0 count
+  let stack := machine.registerStack ++ saved ++ #[octaLit count]
+  let locals :=
+    if count + 1 ≤ machine.locals.size then
+      machine.locals.extract (count + 1) machine.locals.size
+    else
+      #[]
+  { machine with registerStack := stack, locals }
+
+private def popFrame (machine : Machine) (requestedReturns : Nat) (offsetWords : Int) :
+    Except String Machine := do
+  let returnCount := min requestedReturns (machine.locals.size + 1)
+  let xWord ←
+    match machine.registerStack.back? with
+    | some value => pure value
+    | none => throw "POP with empty register stack"
+  let callerLocals := xWord.toNat % 256
+  if machine.registerStack.size < callerLocals + 1 then
+    throw "register stack underflow during POP"
+  let prefixSize := machine.registerStack.size - (callerLocals + 1)
+  let saved := machine.registerStack.extract prefixSize (prefixSize + callerLocals)
+  let stack := machine.registerStack.extract 0 prefixSize
+  let mainReturn :=
+    if returnCount = 0 then 0 else machine.readReg (regLit (returnCount - 1))
+  let tailReturns :=
+    ((List.range (returnCount - 1)).map fun i => machine.readReg (regLit i)).toArray
+  let returns :=
+    if returnCount = 0 then #[] else #[mainReturn] ++ tailReturns
+  let newLocalCount := min (callerLocals + returnCount) machine.globalThreshold
+  let locals := (saved ++ returns).extract 0 newLocalCount
+  let returnPc :=
+    BitVec.ofInt 64 (Int.ofNat (machine.readSpecial .rJ).toNat + 4 * offsetWords)
+  pure { machine with registerStack := stack, locals, pc := returnPc }
 
 private def execBinary (op : BinaryOp) (lhs rhs : Octa) : Octa :=
   match op with
@@ -127,8 +230,22 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
               Instruction.resolveTarget program.labels machine.pc target
             pure { machine with pc }
         | .go dst base offset =>
-            let pc := machine.readReg base + machine.evalSource offset
+            let pc := alignedInstructionTarget (machine.readReg base + machine.evalSource offset)
             pure { (machine.writeReg dst fallthrough) with pc }
+        | .pushj dst target =>
+            let (count, machine) := localPushCount machine dst
+            let machine := machine.pushFrame count
+            let pc ← Instruction.resolveTarget program.labels machine.pc target
+            let machine := machine.writeSpecial .rJ fallthrough
+            pure { machine with pc }
+        | .pushgo dst base offset =>
+            let (count, machine) := localPushCount machine dst
+            let machine := machine.pushFrame count
+            let pc := alignedInstructionTarget (machine.readReg base + machine.evalSource offset)
+            let machine := machine.writeSpecial .rJ fallthrough
+            pure { machine with pc }
+        | .pop count offsetWords =>
+            machine.popFrame count.toNat offsetWords
         | .branch _ cond reg target =>
             do
               if cond.holds (machine.readReg reg) then

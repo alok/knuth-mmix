@@ -7,6 +7,7 @@ namespace KnuthMmix
 declare_syntax_cat mmixReg
 declare_syntax_cat mmixSrc
 declare_syntax_cat mmixTarget
+declare_syntax_cat mmixOffset
 declare_syntax_cat mmixSpecReg
 declare_syntax_cat mmixStmt
 
@@ -16,6 +17,8 @@ syntax num : mmixSrc
 syntax ident : mmixTarget
 syntax num : mmixTarget
 syntax "-" num : mmixTarget
+syntax num : mmixOffset
+syntax "-" num : mmixOffset
 
 syntax "rB" : mmixSpecReg
 syntax "rD" : mmixSpecReg
@@ -131,6 +134,9 @@ syntax "PUT" mmixSpecReg ", " mmixSrc : mmixStmt
 syntax "GETA" mmixReg ", " mmixTarget : mmixStmt
 syntax "JMP" mmixTarget : mmixStmt
 syntax "GO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "PUSHJ" mmixReg ", " mmixTarget : mmixStmt
+syntax "PUSHGO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "POP" num ", " mmixOffset : mmixStmt
 syntax "BN" mmixReg ", " mmixTarget : mmixStmt
 syntax "BZ" mmixReg ", " mmixTarget : mmixStmt
 syntax "BP" mmixReg ", " mmixTarget : mmixStmt
@@ -168,6 +174,11 @@ private def targetTerm : TSyntax `mmixTarget → MacroM (TSyntax `term)
   | `(mmixTarget| $n:num) => `(TargetRef.offsetWords (Int.ofNat $(quote n.getNat)))
   | `(mmixTarget| -$n:num) => `(TargetRef.offsetWords (Int.negOfNat $(quote n.getNat)))
   | stx => Macro.throwErrorAt stx "invalid MMIX jump target"
+
+private def offsetTerm : TSyntax `mmixOffset → MacroM (TSyntax `term)
+  | `(mmixOffset| $n:num) => `(Int.ofNat $(quote n.getNat))
+  | `(mmixOffset| -$n:num) => `(Int.negOfNat $(quote n.getNat))
+  | stx => Macro.throwErrorAt stx "invalid MMIX relative offset"
 
 private def specRegTerm : TSyntax `mmixSpecReg → MacroM (TSyntax `term)
   | `(mmixSpecReg| rB) => `(SpecialRegister.rB)
@@ -449,6 +460,19 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       let base ← regTerm base
       let offset ← srcTerm offset
       instructionProgram (← `(Instruction.go $dst $base $offset))
+  | `(mmixStmt| PUSHJ $dst:mmixReg, $target:mmixTarget) => do
+      let dst ← regTerm dst
+      let target ← targetTerm target
+      instructionProgram (← `(Instruction.pushj $dst $target))
+  | `(mmixStmt| PUSHGO $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let dst ← regTerm dst
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.pushgo $dst $base $offset))
+  | `(mmixStmt| POP $count:num, $offset:mmixOffset) => do
+      let countNat := count.getNat
+      let offset ← offsetTerm offset
+      instructionProgram (← `(Instruction.pop (byteLit $(quote countNat)) $offset))
   | `(mmixStmt| BN $reg:mmixReg, $target:mmixTarget) =>
       branchStmt false ``BranchCondition.negative reg target
   | `(mmixStmt| BZ $reg:mmixReg, $target:mmixTarget) =>
