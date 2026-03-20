@@ -12,6 +12,23 @@ structure SavedContext where
   pc : Address
   halted : Bool
 
+inductive ExceptionBit
+  | d
+  | v
+  | w
+  | i
+  | o
+  | u
+  | z
+  | x
+  deriving BEq, DecidableEq
+
+inductive RoundMode
+  | near
+  | off
+  | up
+  | down
+
 /-- A compact executable MMIX model with local/global register semantics and a hidden register
 stack. It still omits larger subsystems such as trips, traps, floating point, and the full
 operating environment. -/
@@ -42,6 +59,34 @@ def holds : BranchCondition → Octa → Bool
 end BranchCondition
 
 namespace Machine
+
+private def exceptionOrder : List ExceptionBit :=
+  [.d, .v, .w, .i, .o, .u, .z, .x]
+
+private def eventBitPos : ExceptionBit → Nat
+  | .d => 7
+  | .v => 6
+  | .w => 5
+  | .i => 4
+  | .o => 3
+  | .u => 2
+  | .z => 1
+  | .x => 0
+
+private def eventMask (bit : ExceptionBit) : Nat := 2 ^ eventBitPos bit
+private def enableMask (bit : ExceptionBit) : Nat := 2 ^ (eventBitPos bit + 8)
+
+private def handlerPc (bit : ExceptionBit) : Address :=
+  octaLit <|
+    match bit with
+    | .d => 16
+    | .v => 32
+    | .w => 48
+    | .i => 64
+    | .o => 80
+    | .u => 96
+    | .z => 112
+    | .x => 128
 
 private def setGlobal (globals : Register → Octa) (register : Register) (value : Octa) :
     Register → Octa :=
@@ -106,10 +151,26 @@ def writeSpecial (machine : Machine) (register : SpecialRegister) (value : Octa)
   | .rG =>
       let threshold := min 255 <| max 32 <| max machine.locals.size value.toNat
       { machine with globalThreshold := threshold }
+  | .rA =>
+      { machine with special := fun r => if r = register then octaLit (value.toNat % (2 ^ 18)) else machine.special r }
   | .rO | .rS =>
       machine
   | _ =>
       { machine with special := fun r => if r = register then value else machine.special r }
+
+private def currentRoundMode (machine : Machine) : RoundMode :=
+  match ((machine.readSpecial .rA).toNat >>> 16) % 4 with
+  | 1 => .off
+  | 2 => .up
+  | 3 => .down
+  | _ => .near
+
+private def roundFloat (mode : RoundMode) (value : Float) : Float :=
+  match mode with
+  | .near => value.round
+  | .off => if value < 0 then value.ceil else value.floor
+  | .up => value.ceil
+  | .down => value.floor
 
 private def snapshotSpecials (machine : Machine) : Array Octa :=
   ((List.range 32).map (fun i => machine.readSpecial (match i with
@@ -160,6 +221,38 @@ private def unsaveContext (machine : Machine) (src : Register) : Except String M
     | none => throw s!"unknown saved MMIX context token {token}"
   let machine := machine.restore context
   pure { machine with savedContexts := machine.savedContexts.erase token }
+
+private def recordEvents (machine : Machine) (bits : List ExceptionBit) : Machine :=
+  let ra := (machine.readSpecial .rA).toNat
+  let ra := bits.foldl (fun acc bit => acc ||| eventMask bit) ra
+  machine.writeSpecial .rA (octaLit ra)
+
+private def firstEnabledException? (machine : Machine) (bits : List ExceptionBit) : Option ExceptionBit :=
+  exceptionOrder.find? fun bit => bits.contains bit && (((machine.readSpecial .rA).toNat &&& enableMask bit) != 0)
+
+private def trapForArithmetic (program : AssembledProgram) (machine : Machine)
+    (instruction : Instruction) (fallthrough y z _result : Octa) (bit : ExceptionBit) :
+    Except String Machine := do
+  let word ← instruction.encodeAt program.labels machine.pc
+  let xWord := (octaLit 0x80000000 <<< 32) ||| zeroExtendTetra word
+  let machine := machine.writeSpecial .rB (machine.readReg (regLit 255))
+  let machine := machine.writeReg (regLit 255) (machine.readSpecial .rJ)
+  let machine := machine.writeSpecial .rW fallthrough
+  let machine := machine.writeSpecial .rX xWord
+  let machine := machine.writeSpecial .rY y
+  let machine := machine.writeSpecial .rZ z
+  pure { machine with pc := handlerPc bit }
+
+private def finishArithmetic (program : AssembledProgram) (machine : Machine) (instruction : Instruction)
+    (fallthrough : Address) (y z result : Octa) (flags : List ExceptionBit) (write : Machine → Machine) :
+    Except String Machine := do
+  match machine.firstEnabledException? flags with
+  | some bit =>
+      trapForArithmetic program machine instruction fallthrough y z result bit
+  | none =>
+      let machine := write machine
+      let machine := machine.recordEvents flags
+      pure { machine with pc := fallthrough }
 
 def evalSource (machine : Machine) : Source → Octa
   | .reg register => machine.readReg register
@@ -310,13 +403,13 @@ private def execFloatConvert (op : FloatConvertOp) (src : Octa) : Octa :=
     | .sflotu => ((UInt64.ofNat src.toNat).toFloat).toFloat32.toFloat
   floatToOcta value
 
-private def execFloatUnary (op : FloatUnaryOp) (src : Octa) : Octa :=
+private def execFloatUnary (machine : Machine) (op : FloatUnaryOp) (src : Octa) : Octa :=
   let value := octaToFloat src
   match op with
-  | .fix => Int64.toBitVec (value.toInt64)
-  | .fixu => BitVec.ofNat 64 value.toUInt64.toNat
+  | .fix => Int64.toBitVec ((roundFloat machine.currentRoundMode value).toInt64)
+  | .fixu => BitVec.ofNat 64 (roundFloat machine.currentRoundMode value).toUInt64.toNat
   | .fsqrt => floatToOcta value.sqrt
-  | .fint => floatToOcta value.round
+  | .fint => floatToOcta (roundFloat machine.currentRoundMode value)
 
 private def execFloatBinary (op : FloatBinaryOp) (lhs rhs : Octa) : Octa :=
   let x := octaToFloat lhs
@@ -412,32 +505,97 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
             pure { (machine.writeReg dst value) with pc := fallthrough }
         | .binary op dst lhs rhs =>
             let value := execBinary op (machine.readReg lhs) (machine.evalSource rhs)
-            pure { (machine.writeReg dst value) with pc := fallthrough }
+            let flags :=
+              match op with
+              | .add =>
+                  let s := (machine.readReg lhs).toInt + (machine.evalSource rhs).toInt
+                  if s < -(2 ^ 63 : Int) || s ≥ 2 ^ 63 then [.v] else []
+              | .sub =>
+                  let s := (machine.readReg lhs).toInt - (machine.evalSource rhs).toInt
+                  if s < -(2 ^ 63 : Int) || s ≥ 2 ^ 63 then [.v] else []
+              | .sl =>
+                  let shift := (machine.evalSource rhs).toNat
+                  let lhsVal := machine.readReg lhs
+                  let result := lhsVal <<< shift
+                  if shift > 0 && result.sshiftRight shift != lhsVal then [.v] else []
+              | _ => []
+            finishArithmetic program machine instruction fallthrough (machine.readReg lhs) (machine.evalSource rhs) value flags (fun m => m.writeReg dst value)
         | .mul unsigned dst lhs rhs =>
             let (value, high?) := execMul unsigned (machine.readReg lhs) (machine.evalSource rhs)
-            let machine := machine.writeReg dst value
-            let machine :=
-              match high? with
-              | some high => machine.writeSpecial .rH high
-              | none => machine
-            pure { machine with pc := fallthrough }
+            let flags :=
+              if unsigned then [] else
+                let p := (machine.readReg lhs).toInt * (machine.evalSource rhs).toInt
+                if p < -(2 ^ 63 : Int) || p ≥ 2 ^ 63 then [.v] else []
+            finishArithmetic program machine instruction fallthrough (machine.readReg lhs) (machine.evalSource rhs) value flags
+              (fun m =>
+                let m := m.writeReg dst value
+                match high? with
+                | some high => m.writeSpecial .rH high
+                | none => m)
         | .div unsigned dst lhs rhs =>
             let (quotient, remainder) := execDiv machine unsigned (machine.readReg lhs) (machine.evalSource rhs)
-            let machine := machine.writeReg dst quotient
-            let machine := machine.writeSpecial .rR remainder
-            pure { machine with pc := fallthrough }
+            let flags :=
+              if unsigned then [] else if (machine.evalSource rhs).toInt = 0 then [.d] else []
+            finishArithmetic program machine instruction fallthrough (machine.readReg lhs) (machine.evalSource rhs) quotient flags
+              (fun m =>
+                let m := m.writeReg dst quotient
+                m.writeSpecial .rR remainder)
         | .floatConvert op dst src =>
             let value := execFloatConvert op (machine.evalSource src)
-            pure { (machine.writeReg dst value) with pc := fallthrough }
+            let flags :=
+              match op with
+              | .sflot | .sflotu =>
+                  if floatToOcta (octaToFloat value) != value then [.x] else []
+              | _ => []
+            finishArithmetic program machine instruction fallthrough 0 (machine.evalSource src) value flags (fun m => m.writeReg dst value)
         | .floatUnary op dst src =>
-            let value := execFloatUnary op (machine.readReg src)
-            pure { (machine.writeReg dst value) with pc := fallthrough }
+            let value := execFloatUnary machine op (machine.readReg src)
+            let source := octaToFloat (machine.readReg src)
+            let rounded := roundFloat machine.currentRoundMode source
+            let flags :=
+              match op with
+              | .fix =>
+                  let bad := source.isNaN || !source.isFinite
+                  let inexact := rounded != source
+                  (if bad then [.w] else []) ++ (if inexact then [.x] else [])
+              | .fixu =>
+                  let bad := source.isNaN || !source.isFinite || source < 0
+                  let inexact := rounded != source
+                  (if bad then [.w] else []) ++ (if inexact then [.x] else [])
+              | .fsqrt =>
+                  if source < 0 then [.i] else []
+              | .fint =>
+                  if rounded != source then [.x] else []
+            finishArithmetic program machine instruction fallthrough 0 (machine.readReg src) value flags (fun m => m.writeReg dst value)
         | .floatBinary op dst lhs rhs =>
             let value := execFloatBinary op (machine.readReg lhs) (machine.readReg rhs)
-            pure { (machine.writeReg dst value) with pc := fallthrough }
+            let x := octaToFloat (machine.readReg lhs)
+            let y := octaToFloat (machine.readReg rhs)
+            let resultF := octaToFloat value
+            let flags :=
+              match op with
+              | .fdiv =>
+                  if y == 0 && !x.isNaN then [.z] else []
+              | .frem =>
+                  if resultF != 0 then [.x] else []
+              | _ => []
+            let flags :=
+              flags ++
+                (if resultF.isNaN && !x.isNaN && !y.isNaN then [.i] else []) ++
+                (if !resultF.isFinite && x.isFinite && y.isFinite then [.o, .x] else [])
+            finishArithmetic program machine instruction fallthrough (machine.readReg lhs) (machine.readReg rhs) value flags (fun m => m.writeReg dst value)
         | .floatCompare op dst lhs rhs =>
             let value := execFloatCompare machine op (machine.readReg lhs) (machine.readReg rhs)
-            pure { (machine.writeReg dst value) with pc := fallthrough }
+            let x := octaToFloat (machine.readReg lhs)
+            let y := octaToFloat (machine.readReg rhs)
+            let flags :=
+              match op with
+              | .fcmp =>
+                  if x.isNaN || y.isNaN then [.i] else []
+              | .fcmpe | .feqle | .fune =>
+                  if x.isNaN || y.isNaN || (octaToFloat (machine.readSpecial .rE)).isNaN then [.i] else []
+              | _ => []
+            finishArithmetic program machine instruction fallthrough (machine.readReg lhs) (machine.readReg rhs) value flags (fun m => m.writeReg dst value)
         | .neg _ dst imm rhs =>
             let value := zeroExtendByte imm - machine.evalSource rhs
             pure { (machine.writeReg dst value) with pc := fallthrough }

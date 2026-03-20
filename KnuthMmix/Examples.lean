@@ -470,6 +470,57 @@ def saveUnsaveRoundTripOk : Bool := match saveUnsaveRoundTrip with
 example : saveUnsaveRoundTripOk = true := by
   native_decide
 
+def roundingStatusRoundTrip : Except String (Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SET $0, 0x400E000000000000;
+    SET $3, 0x30000;
+    PUT rA, $3;
+    FIX $1, $0;
+    GET $2, rA;
+    SWYM
+  ]
+  let machine ← Machine.run 24 assembled {}
+  pure (machine.readReg (regLit 1), machine.readReg (regLit 2))
+
+def roundingStatusRoundTripOk : Bool := match roundingStatusRoundTrip with
+    | .ok value => value == (3#64, 0x30001#64)
+    | .error _ => false
+
+example : roundingStatusRoundTripOk = true := by
+  native_decide
+
+def enabledDivideCheckTrip : Except String (Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $0, 10;
+    SET $3, 0x8000;
+    PUT rA, $3;
+    DIV $1, $0, 0;
+    SWYM
+  ]
+  let machine ← Machine.run 6 assembled {}
+  let machine ← Machine.step assembled machine
+  pure
+    ( machine.pc
+    , machine.readSpecial .rW
+    , machine.readSpecial .rX
+    , machine.readSpecial .rY
+    , machine.readSpecial .rZ
+    )
+
+def enabledDivideCheckTripOk : Bool := match enabledDivideCheckTrip with
+    | .ok value =>
+        value ==
+          ( 16#64
+          , 28#64
+          , 0x800000001D010000#64
+          , 10#64
+          , 0#64
+          )
+    | .error _ => false
+
+example : enabledDivideCheckTripOk = true := by
+  native_decide
+
 def pushjPopRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa) := do
   let assembled ← Program.assemble [mmix|
     SETL $0, 10;

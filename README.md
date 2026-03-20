@@ -88,6 +88,7 @@ The current executable model covers:
 - sparse byte-addressed memory with big-endian load/store behavior
 - non-floating arithmetic including multiply/divide and the `rH`/`rR`/`rD` side channels
 - floating-point register semantics, conversions, arithmetic, comparisons, and short-float loads/stores
+- `rA`-driven arithmetic status tracking with event bits, enable bits, and current rounding mode
 - the MMIX byte and bit-matrix operations (`BDIF`/`WDIF`/`TDIF`/`ODIF`, `MUX`, `SADD`, `MOR`, `MXOR`)
 - the uncached/high-tetra/store-constant memory forms and basic `TRIP`/`TRAP` state shuffling
 - label resolution and relative branch/jump encoding
@@ -161,5 +162,5 @@ GitHub Actions runs the same Lean build on pushes and pull requests.
 Major remaining gaps are:
 
 - the rest of the operating-system-facing control layer beyond the current `SAVE`/`UNSAVE`/`RESUME` approximation
-- richer exception tracking via `rA` and the privileged machine state
+- richer privileged machine-state behavior around interrupts, emulation resumes, and protection faults
 - full MMIX rounding-mode control and the remaining privileged machine details
