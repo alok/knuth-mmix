@@ -105,6 +105,47 @@ def nextPc (machine : Machine) : Address := machine.pc + 4
 private def alignedInstructionTarget (addr : Address) : Address :=
   alignDown addr 4
 
+private def buildTrapWord (opcode x y z : Byte) : Octa :=
+  (octaLit 0x80000000 <<< 32) ||| fromBigEndianBytes [opcode, x, y, z]
+
+private def popcount64 (value : Octa) : Nat :=
+  (List.range 64).foldl
+    (fun acc i => acc + (((value.toNat >>> i) % 2)))
+    0
+
+private def laneDiff (width : Memory.Width) (lhs rhs : Octa) : Octa :=
+  let laneBytes := width.bytes
+  let laneBits := 8 * laneBytes
+  let laneCount := 8 / laneBytes
+  let bytes :=
+    ((List.range laneCount).map fun i =>
+      let shift := (laneCount - 1 - i) * laneBits
+      let modulus := 2 ^ laneBits
+      let l := (lhs.toNat >>> shift) % modulus
+      let r := (rhs.toNat >>> shift) % modulus
+      bigEndianBytes laneBytes (octaLit (if l ≥ r then l - r else 0))).flatten
+  fromBigEndianBytes bytes
+
+private def matrixBit (value : Octa) (row col : Nat) : Bool :=
+  ((value.toNat >>> ((7 - row) * 8 + (7 - col))) % 2) = 1
+
+private def matrixOp (xorMode : Bool) (lhs rhs : Octa) : Octa :=
+  (List.range 64).foldl
+    (fun acc idx =>
+      let row := idx / 8
+      let col := idx % 8
+      let bit :=
+        (List.range 8).foldl
+          (fun cur k =>
+            let term := matrixBit lhs k col && matrixBit rhs row k
+            if xorMode then xor cur term else cur || term)
+          false
+      if bit then
+        acc ||| ((1 : Octa) <<< ((7 - row) * 8 + (7 - col)))
+      else
+        acc)
+    0
+
 private def localPushCount (machine : Machine) (register : Register) : Nat × Machine :=
   let x := register.toNat
   if x < machine.globalThreshold then
@@ -147,6 +188,28 @@ private def popFrame (machine : Machine) (requestedReturns : Nat) (offsetWords :
   let returnPc :=
     BitVec.ofInt 64 (Int.ofNat (machine.readSpecial .rJ).toNat + 4 * offsetWords)
   pure { machine with registerStack := stack, locals, pc := returnPc }
+
+private def execMul (unsigned : Bool) (lhs rhs : Octa) : Octa × Option Octa :=
+  if unsigned then
+    let product := lhs.toNat * rhs.toNat
+    (octaLit product, some (octaLit (product >>> 64)))
+  else
+    (BitVec.ofInt 64 (lhs.toInt * rhs.toInt), none)
+
+private def execDiv (machine : Machine) (unsigned : Bool) (lhs rhs : Octa) : Octa × Octa :=
+  if unsigned then
+    let d := machine.readSpecial .rD
+    if rhs.toNat = 0 || rhs.toNat ≤ d.toNat then
+      (d, lhs)
+    else
+      let dividend := d.toNat * 2 ^ 64 + lhs.toNat
+      (octaLit (dividend / rhs.toNat), octaLit (dividend % rhs.toNat))
+  else if rhs.toInt = 0 then
+    (0, lhs)
+  else
+    let q := lhs.toInt / rhs.toInt
+    let r := lhs.toInt % rhs.toInt
+    (BitVec.ofInt 64 q, BitVec.ofInt 64 r)
 
 private def execBinary (op : BinaryOp) (lhs rhs : Octa) : Octa :=
   match op with
@@ -198,6 +261,19 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
         | .binary op dst lhs rhs =>
             let value := execBinary op (machine.readReg lhs) (machine.evalSource rhs)
             pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .mul unsigned dst lhs rhs =>
+            let (value, high?) := execMul unsigned (machine.readReg lhs) (machine.evalSource rhs)
+            let machine := machine.writeReg dst value
+            let machine :=
+              match high? with
+              | some high => machine.writeSpecial .rH high
+              | none => machine
+            pure { machine with pc := fallthrough }
+        | .div unsigned dst lhs rhs =>
+            let (quotient, remainder) := execDiv machine unsigned (machine.readReg lhs) (machine.evalSource rhs)
+            let machine := machine.writeReg dst quotient
+            let machine := machine.writeSpecial .rR remainder
+            pure { machine with pc := fallthrough }
         | .neg _ dst imm rhs =>
             let value := zeroExtendByte imm - machine.evalSource rhs
             pure { (machine.writeReg dst value) with pc := fallthrough }
@@ -208,6 +284,20 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
               pure { (machine.writeReg dst 0) with pc := fallthrough }
             else
               pure { machine with pc := fallthrough }
+        | .byteDiff width dst lhs rhs =>
+            let value := laneDiff width (machine.readReg lhs) (machine.evalSource rhs)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .mux dst lhs rhs =>
+            let mask := machine.readSpecial .rM
+            let value := (machine.readReg lhs &&& mask) ||| (machine.evalSource rhs &&& ~~~mask)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .sadd dst lhs rhs =>
+            let value := octaLit <| popcount64 (machine.readReg lhs &&& ~~~(machine.evalSource rhs))
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .matrix op dst lhs rhs =>
+            let xorMode := match op with | .mor => false | .mxor => true
+            let value := matrixOp xorMode (machine.readReg lhs) (machine.evalSource rhs)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
         | .load signed width dst base offset =>
             let addr := machine.readReg base + machine.evalSource offset
             let value :=
@@ -218,6 +308,39 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
             let addr := machine.readReg base + machine.evalSource offset
             let memory := Memory.writeUnsigned machine.memory width addr (machine.readReg src)
             pure { machine with memory, pc := fallthrough }
+        | .loadHighTetra dst base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let hi := Memory.readUnsigned machine.memory .tetra addr
+            let value := zeroExtendTetra (BitVec.ofNat 32 hi.toNat) <<< 32
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .storeHighTetra src base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let high : Tetra := BitVec.ofNat 32 ((machine.readReg src).toNat >>> 32)
+            let memory := Memory.writeUnsigned machine.memory .tetra addr (zeroExtendTetra high)
+            pure { machine with memory, pc := fallthrough }
+        | .storeConstantOcta constant base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let memory := Memory.writeUnsigned machine.memory .octa addr (zeroExtendByte constant)
+            pure { machine with memory, pc := fallthrough }
+        | .compareSwap dst base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let current := Memory.readUnsigned machine.memory .octa addr
+            if current = machine.readSpecial .rP then
+              let memory := Memory.writeUnsigned machine.memory .octa addr (machine.readReg dst)
+              pure { (machine.writeReg dst 1) with memory, pc := fallthrough }
+            else
+              let machine := machine.writeSpecial .rP current
+              pure { (machine.writeReg dst 0) with pc := fallthrough }
+        | .uncachedLoad dst base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let value := Memory.readUnsigned machine.memory .octa addr
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .uncachedStore src base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let memory := Memory.writeUnsigned machine.memory .octa addr (machine.readReg src)
+            pure { machine with memory, pc := fallthrough }
+        | .hint _ _ _ _ =>
+            pure { machine with pc := fallthrough }
         | .get dst src =>
             pure { (machine.writeReg dst (machine.readSpecial src)) with pc := fallthrough }
         | .put dst src =>
@@ -246,6 +369,27 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
             pure { machine with pc }
         | .pop count offsetWords =>
             machine.popFrame count.toNat offsetWords
+        | .sync _ =>
+            pure { machine with pc := fallthrough }
+        | .trap trip x y z =>
+            let yVal := machine.readReg (regLit y.toNat)
+            let zVal := machine.readReg (regLit z.toNat)
+            if trip then
+              let machine := machine.writeSpecial .rB (machine.readReg (regLit 255))
+              let machine := machine.writeReg (regLit 255) (machine.readSpecial .rJ)
+              let machine := machine.writeSpecial .rW fallthrough
+              let machine := machine.writeSpecial .rX (buildTrapWord 0xFF x y z)
+              let machine := machine.writeSpecial .rY yVal
+              let machine := machine.writeSpecial .rZ zVal
+              pure { machine with pc := 0 }
+            else
+              let machine := machine.writeSpecial .rBB (machine.readReg (regLit 255))
+              let machine := machine.writeReg (regLit 255) (machine.readSpecial .rJ)
+              let machine := machine.writeSpecial .rWW fallthrough
+              let machine := machine.writeSpecial .rXX (buildTrapWord 0x00 x y z)
+              let machine := machine.writeSpecial .rYY yVal
+              let machine := machine.writeSpecial .rZZ zVal
+              pure { machine with pc := machine.readSpecial .rT }
         | .branch _ cond reg target =>
             do
               if cond.holds (machine.readReg reg) then

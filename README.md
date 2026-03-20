@@ -21,6 +21,7 @@ is useful to stay close to actual MMIX encodings without dropping into ad hoc in
 - sparse big-endian memory with MMIX-style alignment rounding
 - instruction encoding for a broad MMIX integer, memory, control-flow, address, and
   special-register subset
+- local/global register windows plus executable register-stack subroutine linkage
 - executable semantics for assembled programs via `Machine.step` and `Machine.run`
 - helper routines such as `Program.materialize` for constructing 64-bit literals from wyde lanes
 - build-time examples that check encoding and execution behavior
@@ -85,12 +86,14 @@ The current executable model covers:
 - a hidden register stack with executable `PUSHJ`, `PUSHGO`, and `POP`
 - all 32 MMIX special registers as named values for `GET` and `PUT`
 - sparse byte-addressed memory with big-endian load/store behavior
+- non-floating arithmetic including multiply/divide and the `rH`/`rR`/`rD` side channels
+- the MMIX byte and bit-matrix operations (`BDIF`/`WDIF`/`TDIF`/`ODIF`, `MUX`, `SADD`, `MOR`, `MXOR`)
+- the uncached/high-tetra/store-constant memory forms and basic `TRIP`/`TRAP` state shuffling
 - label resolution and relative branch/jump encoding
 - a fuel-bounded small-step evaluator
 
-The model intentionally does **not** yet implement floating point, trips, traps, SAVE/UNSAVE,
-cache/system instructions, or the broader operating-environment behavior around interrupts and
-virtual memory.
+The model still omits floating point, `RESUME`, `SAVE`/`UNSAVE`, and the broader operating-system
+and virtual-memory behavior around interrupts, privilege, and translation caches.
 
 ## Supported Surface Area
 
@@ -98,16 +101,20 @@ The `[mmix| ... ]` quasiquoter currently accepts:
 
 - data movement and literal construction: `SET`, `SETL`, `SETML`, `SETMH`, `SETH`, `INCL`,
   `INCML`, `INCMH`, `INCH`, `ORL`, `ORML`, `ORMH`, `ORH`, `ANDNL`, `ANDNML`, `ANDNMH`, `ANDNH`
-- integer and bitwise operations: `ADD`, `ADDU`, `ADDU2`, `ADDU4`, `ADDU8`, `ADDU16`, `LDA`,
-  `SUB`, `SUBU`, `NEG`, `NEGU`, `OR`, `ORN`, `NOR`, `AND`, `ANDN`, `NAND`, `XOR`, `NXOR`,
-  `SL`, `SLU`, `SR`, `SRU`, `CMP`, `CMPU`
+- integer and bitwise operations: `ADD`, `ADDU`, `MUL`, `MULU`, `DIV`, `DIVU`, `ADDU2`,
+  `ADDU4`, `ADDU8`, `ADDU16`, `LDA`, `SUB`, `SUBU`, `NEG`, `NEGU`, `OR`, `ORN`, `NOR`,
+  `AND`, `ANDN`, `NAND`, `XOR`, `NXOR`, `SL`, `SLU`, `SR`, `SRU`, `CMP`, `CMPU`
 - conditional register updates: `CSN`, `CSZ`, `CSP`, `CSOD`, `CSNN`, `CSNZ`, `CSNP`, `CSEV`,
   `ZSN`, `ZSZ`, `ZSP`, `ZSOD`, `ZSNN`, `ZSNZ`, `ZSNP`, `ZSEV`
-- loads: `LDB`, `LDBU`, `LDW`, `LDWU`, `LDT`, `LDTU`, `LDO`, `LDOU`
-- stores: `STB`, `STBU`, `STW`, `STWU`, `STT`, `STTU`, `STO`, `STOU`
+- byte and matrix operations: `BDIF`, `WDIF`, `TDIF`, `ODIF`, `MUX`, `SADD`, `MOR`, `MXOR`
+- loads: `LDB`, `LDBU`, `LDSF`, `LDHT`, `LDW`, `LDWU`, `LDT`, `LDTU`, `LDO`, `LDOU`, `LDUNC`,
+  `LDVTS`
+- stores: `STB`, `STBU`, `STSF`, `STHT`, `STCO`, `STUNC`, `STW`, `STWU`, `STT`, `STTU`, `STO`,
+  `STOU`
+- cache and prefetch hints: `PRELD`, `PREST`, `PREGO`, `SYNCD`, `SYNCID`, `SYNC`
 - special-register and control flow instructions: `GET`, `PUT`, `GETA`, `JMP`, `GO`, `BN`, `BZ`,
-  `PUSHJ`, `PUSHGO`, `POP`, `BP`, `BOD`, `BNN`, `BNZ`, `BNP`, `BEV`, plus probable variants
-  `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`, `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
+  `PUSHJ`, `PUSHGO`, `POP`, `TRIP`, `TRAP`, `BP`, `BOD`, `BNN`, `BNZ`, `BNP`, `BEV`, plus
+  probable variants `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`, `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
 - labels written as `label:`
 
 The scaled-add instructions are spelled `ADDU2`, `ADDU4`, `ADDU8`, and `ADDU16` in the
@@ -148,6 +155,6 @@ GitHub Actions runs the same Lean build on pushes and pull requests.
 
 Major remaining gaps are:
 
-- multiplication, division, and the more exotic bit-matrix instructions
 - floating-point instructions
-- trap and operating-system-facing behavior
+- `RESUME`, `SAVE`, `UNSAVE`, and the rest of the operating-system-facing control layer
+- richer exception tracking via `rA` and the privileged machine state

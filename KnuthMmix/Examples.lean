@@ -74,6 +74,21 @@ def encodeRegisterStackSurfaceOk : Bool := match encodeRegisterStackSurface with
 example : encodeRegisterStackSurfaceOk = true := by
   native_decide
 
+def encodeNonFloatSurface : Except String (Array Tetra) :=
+  Program.encode [mmix|
+    MULU $2, $3, 4;
+    MOR $1, $2, $3;
+    STCO 0x7F, $4, 8;
+    TRIP 1, 10, 11
+  ]
+
+def encodeNonFloatSurfaceOk : Bool := match encodeNonFloatSurface with
+    | .ok words => words == #[0x1B020304#32, 0xDC010203#32, 0xB57F0408#32, 0xFF010A0B#32]
+    | .error _ => false
+
+example : encodeNonFloatSurfaceOk = true := by
+  native_decide
+
 def literalRoundTrip : Except String Octa := do
   let assembled ← Program.assemble (Program.materialize (regLit 7) 0x123456789ABCDEF0#64)
   let machine ← Machine.run 8 assembled {}
@@ -189,6 +204,181 @@ def controlFlowRoundTripOk : Bool := match controlFlowRoundTrip with
     | .error _ => false
 
 example : controlFlowRoundTripOk = true := by
+  native_decide
+
+def mulDivRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $0, 9;
+    SETL $1, 5;
+    MUL $2, $0, $1;
+    MULU $3, $0, $1;
+    GET $4, rH;
+    DIV $5, $2, 7;
+    GET $6, rR;
+    PUT rD, 0;
+    DIVU $7, $2, 4;
+    GET $8, rR;
+    SWYM
+  ]
+  let machine ← Machine.run 20 assembled {}
+  pure
+    ( machine.readReg (regLit 2)
+    , machine.readReg (regLit 3)
+    , machine.readReg (regLit 4)
+    , machine.readReg (regLit 5)
+    , machine.readReg (regLit 6)
+    , machine.readReg (regLit 7)
+    , machine.readReg (regLit 8)
+    )
+
+def mulDivRoundTripOk : Bool := match mulDivRoundTrip with
+    | .ok value => value == (45#64, 45#64, 0#64, 6#64, 3#64, 11#64, 1#64)
+    | .error _ => false
+
+example : mulDivRoundTripOk = true := by
+  native_decide
+
+def byteMatrixRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SET $0, 0x8040201008040201;
+    SET $1, 0x0123456789ABCDEF;
+    MOR $2, $0, $1;
+    MXOR $3, $0, $1;
+    SET $4, 0x1111222233334444;
+    SET $5, 0xAAAABBBBCCCCDDDD;
+    SET $9, 0x00FF00FF00FF00FF;
+    PUT rM, $9;
+    MUX $6, $4, $5;
+    SETL $13, 0x00FF;
+    SETL $14, 0x000F;
+    SADD $7, $13, $14;
+    SET $10, 0x123456789ABCDEF0;
+    BDIF $11, $10, 0x0F;
+    WDIF $12, $10, $10;
+    SWYM
+  ]
+  let machine ← Machine.run 40 assembled {}
+  pure
+    ( machine.readReg (regLit 2)
+    , machine.readReg (regLit 3)
+    , machine.readReg (regLit 6)
+    , machine.readReg (regLit 7)
+    , machine.readReg (regLit 11)
+    , machine.readReg (regLit 12)
+    )
+
+def byteMatrixRoundTripOk : Bool := match byteMatrixRoundTrip with
+    | .ok value =>
+        value ==
+          ( 0x0123456789ABCDEF#64
+          , 0x0123456789ABCDEF#64
+          , 0xAA11BB22CC33DD44#64
+          , 4#64
+          , 0x123456789ABCDEE1#64
+          , 0#64
+          )
+    | .error _ => false
+
+example : byteMatrixRoundTripOk = true := by
+  native_decide
+
+def memorySystemRoundTrip : Except String (Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SET $0, 0x1122334455667788;
+    SETL $1, 0x0040;
+    STHT $0, $1, 0;
+    LDHT $2, $1, 0;
+    STCO 0x7F, $1, 8;
+    LDUNC $3, $1, 8;
+    SETL $9, 0x007F;
+    PUT rP, $9;
+    SETL $4, 9;
+    CSWAP $4, $1, 8;
+    LDUNC $5, $1, 8;
+    PRELD 16, $1, 0;
+    PREST 16, $1, 0;
+    PREGO 16, $1, 0;
+    SYNCD 16, $1, 0;
+    SYNCID 16, $1, 0;
+    LDVTS $6, $1, 0;
+    SYNC 2;
+    SWYM
+  ]
+  let machine ← Machine.run 40 assembled {}
+  pure
+    ( machine.readReg (regLit 2)
+    , machine.readReg (regLit 3)
+    , machine.readReg (regLit 4)
+    , machine.readReg (regLit 5)
+    )
+
+def memorySystemRoundTripOk : Bool := match memorySystemRoundTrip with
+    | .ok value => value == (0x1122334400000000#64, 0x7F#64, 1#64, 9#64)
+    | .error _ => false
+
+example : memorySystemRoundTripOk = true := by
+  native_decide
+
+def tripRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix| TRIP 1, 10, 11 ]
+  let machine :=
+    (((( {} : Machine).writeReg (regLit 10) 0xAA).writeReg (regLit 11) 0xBB).writeSpecial .rJ 0x1234)
+  let machine ← Machine.step assembled machine
+  pure
+    ( machine.readReg (regLit 255)
+    , machine.readSpecial .rB
+    , machine.readSpecial .rW
+    , machine.readSpecial .rX
+    , machine.readSpecial .rY
+    , machine.readSpecial .rZ
+    , machine.pc
+    )
+
+def tripRoundTripOk : Bool := match tripRoundTrip with
+    | .ok value =>
+        value ==
+          ( 0x1234#64
+          , 0#64
+          , 4#64
+          , 0x80000000FF010A0B#64
+          , 0xAA#64
+          , 0xBB#64
+          , 0#64
+          )
+    | .error _ => false
+
+example : tripRoundTripOk = true := by
+  native_decide
+
+def trapRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix| TRAP 1, 10, 11 ]
+  let machine :=
+    ((((( {} : Machine).writeReg (regLit 10) 0xAA).writeReg (regLit 11) 0xBB).writeSpecial .rJ 0x1234).writeSpecial .rT 0x40)
+  let machine ← Machine.step assembled machine
+  pure
+    ( machine.readReg (regLit 255)
+    , machine.readSpecial .rBB
+    , machine.readSpecial .rWW
+    , machine.readSpecial .rXX
+    , machine.readSpecial .rYY
+    , machine.readSpecial .rZZ
+    , machine.pc
+    )
+
+def trapRoundTripOk : Bool := match trapRoundTrip with
+    | .ok value =>
+        value ==
+          ( 0x1234#64
+          , 0#64
+          , 4#64
+          , 0x8000000000010A0B#64
+          , 0xAA#64
+          , 0xBB#64
+          , 0x40#64
+          )
+    | .error _ => false
+
+example : trapRoundTripOk = true := by
   native_decide
 
 def pushjPopRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa) := do

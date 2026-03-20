@@ -74,6 +74,10 @@ syntax "ANDNMH" mmixReg ", " num : mmixStmt
 syntax "ANDNH" mmixReg ", " num : mmixStmt
 syntax "ADD" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ADDU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "MUL" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "MULU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "DIV" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "DIVU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ADDU2" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ADDU4" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ADDU8" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
@@ -113,8 +117,23 @@ syntax "ZSNN" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ZSNZ" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ZSNP" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ZSEV" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "BDIF" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "WDIF" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "TDIF" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "ODIF" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "MUX" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "SADD" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "MOR" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "MXOR" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "LDB" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "LDBU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDSF" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDHT" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "CSWAP" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDUNC" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "LDVTS" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "PRELD" num ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "PREGO" num ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "LDW" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "LDWU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "LDT" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
@@ -123,6 +142,13 @@ syntax "LDO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "LDOU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "STB" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "STBU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STSF" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STHT" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STCO" num ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "STUNC" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "SYNCD" num ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "PREST" num ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "SYNCID" num ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "STW" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "STWU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "STT" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
@@ -137,6 +163,9 @@ syntax "GO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "PUSHJ" mmixReg ", " mmixTarget : mmixStmt
 syntax "PUSHGO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "POP" num ", " mmixOffset : mmixStmt
+syntax "SYNC" num : mmixStmt
+syntax "TRIP" num ", " num ", " num : mmixStmt
+syntax "TRAP" num ", " num ", " num : mmixStmt
 syntax "BN" mmixReg ", " mmixTarget : mmixStmt
 syntax "BZ" mmixReg ", " mmixTarget : mmixStmt
 syntax "BP" mmixReg ", " mmixTarget : mmixStmt
@@ -256,6 +285,16 @@ private def negStmt (unsigned : Bool) (dst : TSyntax `mmixReg) (imm : TSyntax `n
   let rhs ← srcTerm rhs
   instructionProgram (← `(Instruction.neg $(quote unsigned) $dst (byteLit $(quote immNat)) $rhs))
 
+private def mulDivStmt (unsigned : Bool) (isDiv : Bool) (dst lhs : TSyntax `mmixReg)
+    (rhs : TSyntax `mmixSrc) : MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← srcTerm rhs
+  if isDiv then
+    instructionProgram (← `(Instruction.div $(quote unsigned) $dst $lhs $rhs))
+  else
+    instructionProgram (← `(Instruction.mul $(quote unsigned) $dst $lhs $rhs))
+
 private def setLiteralStmt (dst : TSyntax `mmixReg) (imm : TSyntax `num) :
     MacroM (TSyntax `term) := do
   let dst ← regTerm dst
@@ -269,6 +308,30 @@ private def binaryStmt (ctorName : Name) (dst lhs : TSyntax `mmixReg) (rhs : TSy
   let rhs ← srcTerm rhs
   let ctor := mkIdent ctorName
   instructionProgram (← `(Instruction.binary $ctor $dst $lhs $rhs))
+
+private def byteDiffStmt (width : Memory.Width) (dst lhs : TSyntax `mmixReg)
+    (rhs : TSyntax `mmixSrc) : MacroM (TSyntax `term) := do
+  let width ← widthTerm width
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← srcTerm rhs
+  instructionProgram (← `(Instruction.byteDiff $width $dst $lhs $rhs))
+
+private def matrixStmt (ctorName : Name) (dst lhs : TSyntax `mmixReg)
+    (rhs : TSyntax `mmixSrc) : MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← srcTerm rhs
+  let ctor := mkIdent ctorName
+  instructionProgram (← `(Instruction.matrix $ctor $dst $lhs $rhs))
+
+private def simpleTernaryStmt (ctorName : Name) (dst lhs : TSyntax `mmixReg)
+    (rhs : TSyntax `mmixSrc) : MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← srcTerm rhs
+  let ctor := mkIdent ctorName
+  instructionProgram (← `($ctor $dst $lhs $rhs))
 
 private def conditionalSetStmt (zeroElse : Bool) (condName : Name)
     (dst reg : TSyntax `mmixReg) (src : TSyntax `mmixSrc) : MacroM (TSyntax `term) := do
@@ -284,6 +347,13 @@ private def branchStmt (probable : Bool) (condName : Name)
   let target ← targetTerm target
   let cond := mkIdent condName
   instructionProgram (← `(Instruction.branch $(quote probable) $cond $reg $target))
+
+private def hintStmt (ctorName : Name) (x : TSyntax `term) (base : TSyntax `mmixReg)
+    (offset : TSyntax `mmixSrc) : MacroM (TSyntax `term) := do
+  let op := mkIdent ctorName
+  let base ← regTerm base
+  let offset ← srcTerm offset
+  instructionProgram (← `(Instruction.hint $op $x $base $offset))
 
 private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
   | `(mmixStmt| $label:ident :) => do
@@ -330,6 +400,14 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       binaryStmt ``BinaryOp.add dst lhs rhs
   | `(mmixStmt| ADDU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
       binaryStmt ``BinaryOp.addu dst lhs rhs
+  | `(mmixStmt| MUL $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      mulDivStmt false false dst lhs rhs
+  | `(mmixStmt| MULU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      mulDivStmt true false dst lhs rhs
+  | `(mmixStmt| DIV $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      mulDivStmt false true dst lhs rhs
+  | `(mmixStmt| DIVU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      mulDivStmt true true dst lhs rhs
   | `(mmixStmt| ADDU2 $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
       binaryStmt ``BinaryOp.addu2 dst lhs rhs
   | `(mmixStmt| ADDU4 $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
@@ -408,10 +486,50 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       conditionalSetStmt true ``BranchCondition.nonpositive dst reg src
   | `(mmixStmt| ZSEV $dst:mmixReg, $reg:mmixReg, $src:mmixSrc) =>
       conditionalSetStmt true ``BranchCondition.even dst reg src
+  | `(mmixStmt| BDIF $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      byteDiffStmt .byte dst lhs rhs
+  | `(mmixStmt| WDIF $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      byteDiffStmt .wyde dst lhs rhs
+  | `(mmixStmt| TDIF $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      byteDiffStmt .tetra dst lhs rhs
+  | `(mmixStmt| ODIF $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      byteDiffStmt .octa dst lhs rhs
+  | `(mmixStmt| MUX $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      simpleTernaryStmt ``Instruction.mux dst lhs rhs
+  | `(mmixStmt| SADD $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      simpleTernaryStmt ``Instruction.sadd dst lhs rhs
+  | `(mmixStmt| MOR $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      matrixStmt ``MatrixOp.mor dst lhs rhs
+  | `(mmixStmt| MXOR $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
+      matrixStmt ``MatrixOp.mxor dst lhs rhs
   | `(mmixStmt| LDB $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       loadTerm true .byte dst base offset
   | `(mmixStmt| LDBU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       loadTerm false .byte dst base offset
+  | `(mmixStmt| LDSF $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      loadTerm false .tetra dst base offset
+  | `(mmixStmt| LDHT $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let dst ← regTerm dst
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.loadHighTetra $dst $base $offset))
+  | `(mmixStmt| CSWAP $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let dst ← regTerm dst
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.compareSwap $dst $base $offset))
+  | `(mmixStmt| LDUNC $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let dst ← regTerm dst
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.uncachedLoad $dst $base $offset))
+  | `(mmixStmt| LDVTS $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let x ← regTerm dst
+      hintStmt ``HintOp.ldvts x base offset
+  | `(mmixStmt| PRELD $x:num, $base:mmixReg, $offset:mmixSrc) => do
+      hintStmt ``HintOp.preld (← `(byteLit $(quote x.getNat))) base offset
+  | `(mmixStmt| PREGO $x:num, $base:mmixReg, $offset:mmixSrc) => do
+      hintStmt ``HintOp.prego (← `(byteLit $(quote x.getNat))) base offset
   | `(mmixStmt| LDW $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       loadTerm true .wyde dst base offset
   | `(mmixStmt| LDWU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
@@ -428,6 +546,28 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       storeTerm true .byte src base offset
   | `(mmixStmt| STBU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       storeTerm false .byte src base offset
+  | `(mmixStmt| STSF $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
+      storeTerm false .tetra src base offset
+  | `(mmixStmt| STHT $src:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let src ← regTerm src
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.storeHighTetra $src $base $offset))
+  | `(mmixStmt| STCO $x:num, $base:mmixReg, $offset:mmixSrc) => do
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.storeConstantOcta (byteLit $(quote x.getNat)) $base $offset))
+  | `(mmixStmt| STUNC $src:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let src ← regTerm src
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.uncachedStore $src $base $offset))
+  | `(mmixStmt| SYNCD $x:num, $base:mmixReg, $offset:mmixSrc) => do
+      hintStmt ``HintOp.syncd (← `(byteLit $(quote x.getNat))) base offset
+  | `(mmixStmt| PREST $x:num, $base:mmixReg, $offset:mmixSrc) => do
+      hintStmt ``HintOp.prest (← `(byteLit $(quote x.getNat))) base offset
+  | `(mmixStmt| SYNCID $x:num, $base:mmixReg, $offset:mmixSrc) => do
+      hintStmt ``HintOp.syncid (← `(byteLit $(quote x.getNat))) base offset
   | `(mmixStmt| STW $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       storeTerm true .wyde src base offset
   | `(mmixStmt| STWU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
@@ -473,6 +613,12 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       let countNat := count.getNat
       let offset ← offsetTerm offset
       instructionProgram (← `(Instruction.pop (byteLit $(quote countNat)) $offset))
+  | `(mmixStmt| SYNC $kind:num) => do
+      instructionProgram (← `(Instruction.sync (byteLit $(quote kind.getNat))))
+  | `(mmixStmt| TRIP $x:num, $y:num, $z:num) => do
+      instructionProgram (← `(Instruction.trap true (byteLit $(quote x.getNat)) (byteLit $(quote y.getNat)) (byteLit $(quote z.getNat))))
+  | `(mmixStmt| TRAP $x:num, $y:num, $z:num) => do
+      instructionProgram (← `(Instruction.trap false (byteLit $(quote x.getNat)) (byteLit $(quote y.getNat)) (byteLit $(quote z.getNat))))
   | `(mmixStmt| BN $reg:mmixReg, $target:mmixTarget) =>
       branchStmt false ``BranchCondition.negative reg target
   | `(mmixStmt| BZ $reg:mmixReg, $target:mmixTarget) =>

@@ -46,6 +46,20 @@ inductive BranchCondition
   | even
   deriving DecidableEq, Repr, Inhabited
 
+inductive MatrixOp
+  | mor
+  | mxor
+  deriving DecidableEq, Repr, Inhabited
+
+inductive HintOp
+  | ldvts
+  | preld
+  | prest
+  | prego
+  | syncd
+  | syncid
+  deriving DecidableEq, Repr, Inhabited
+
 inductive TargetRef
   | label (name : Label)
   | offsetWords (delta : Int)
@@ -58,10 +72,23 @@ inductive Instruction
   | orWyde (lane : WydeLane) (dst : Register) (imm : Wyde)
   | andnWyde (lane : WydeLane) (dst : Register) (imm : Wyde)
   | binary (op : BinaryOp) (dst lhs : Register) (rhs : Source)
+  | mul (unsigned : Bool) (dst lhs : Register) (rhs : Source)
+  | div (unsigned : Bool) (dst lhs : Register) (rhs : Source)
   | neg (unsigned : Bool) (dst : Register) (imm : Byte) (rhs : Source)
   | conditionalSet (zeroElse : Bool) (cond : BranchCondition) (dst reg : Register) (src : Source)
+  | byteDiff (width : Memory.Width) (dst lhs : Register) (rhs : Source)
+  | mux (dst lhs : Register) (rhs : Source)
+  | sadd (dst lhs : Register) (rhs : Source)
+  | matrix (op : MatrixOp) (dst lhs : Register) (rhs : Source)
   | load (signed : Bool) (width : Memory.Width) (dst base : Register) (offset : Source)
   | store (signed : Bool) (width : Memory.Width) (src base : Register) (offset : Source)
+  | loadHighTetra (dst base : Register) (offset : Source)
+  | storeHighTetra (src base : Register) (offset : Source)
+  | storeConstantOcta (constant : Byte) (base : Register) (offset : Source)
+  | compareSwap (dst base : Register) (offset : Source)
+  | uncachedLoad (dst base : Register) (offset : Source)
+  | uncachedStore (src base : Register) (offset : Source)
+  | hint (op : HintOp) (x : Byte) (base : Register) (offset : Source)
   | get (dst : Register) (src : SpecialRegister)
   | put (dst : SpecialRegister) (src : Source)
   | geta (dst : Register) (target : TargetRef)
@@ -70,6 +97,8 @@ inductive Instruction
   | pushj (dst : Register) (target : TargetRef)
   | pushgo (dst base : Register) (offset : Source)
   | pop (count : Byte) (offsetWords : Int)
+  | sync (kind : Byte)
+  | trap (trip : Bool) (x y z : Byte)
   | branch (probable : Bool) (cond : BranchCondition) (reg : Register) (target : TargetRef)
   | swym
   deriving DecidableEq, Repr, Inhabited
@@ -153,6 +182,19 @@ private def wydeOpcodeBase : WydeLane → Nat → Byte :=
 private def condOpcode : Nat → BranchCondition → Bool → Byte :=
   fun base cond alt => byteLit (base + 2 * branchCondOffset cond + (if alt then 1 else 0))
 
+private def memoryFormatOpcode (regOpcode immOpcode : Byte) (x y : Register) (z : Source) : Tetra :=
+  match z with
+  | .reg z => pack regOpcode x y z
+  | .imm z => pack immOpcode x y z
+
+private def hintCodes : HintOp → Byte × Byte
+  | .ldvts => (0x98, 0x99)
+  | .preld => (0x9A, 0x9B)
+  | .prego => (0x9C, 0x9D)
+  | .syncd => (0xB8, 0xB9)
+  | .prest => (0xBA, 0xBB)
+  | .syncid => (0xBC, 0xBD)
+
 private def splitSigned16 (value : Int) : Except String (Byte × Byte) := do
   if value < -(2 ^ 15 : Int) || value >= 2 ^ 16 then
     throw s!"16-bit immediate offset {value} is out of range"
@@ -209,6 +251,12 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
   | .binary op dst lhs rhs =>
       let codes := binaryCodes op
       pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
+  | .mul unsigned dst lhs rhs =>
+      let codes := if unsigned then (0x1A, 0x1B) else (0x18, 0x19)
+      pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
+  | .div unsigned dst lhs rhs =>
+      let codes := if unsigned then (0x1E, 0x1F) else (0x1C, 0x1D)
+      pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
   | .neg unsigned dst imm rhs =>
       let codes := if unsigned then (0x36, 0x37) else (0x34, 0x35)
       pure <| encodeFormat2 codes.1 codes.2 dst imm rhs
@@ -217,6 +265,21 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
       let op := match src with | .reg _ => condOpcode base cond false | .imm _ => condOpcode base cond true
       let z := match src with | .reg r => r | .imm imm => imm
       pure <| pack op dst reg z
+  | .byteDiff width dst lhs rhs =>
+      let codes :=
+        match width with
+        | .byte => (0xD0, 0xD1)
+        | .wyde => (0xD2, 0xD3)
+        | .tetra => (0xD4, 0xD5)
+        | .octa => (0xD6, 0xD7)
+      pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
+  | .mux dst lhs rhs =>
+      pure <| encodeFormat2 0xD8 0xD9 dst lhs rhs
+  | .sadd dst lhs rhs =>
+      pure <| encodeFormat2 0xDA 0xDB dst lhs rhs
+  | .matrix op dst lhs rhs =>
+      let codes := match op with | .mor => (0xDC, 0xDD) | .mxor => (0xDE, 0xDF)
+      pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
   | .load signed width dst base offset =>
       let codes :=
         match width, signed with
@@ -241,6 +304,21 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
         | .octa, true => (0xAC, 0xAD)
         | .octa, _ => (0xAE, 0xAF)
       pure <| encodeFormat2 codes.1 codes.2 src base offset
+  | .loadHighTetra dst base offset =>
+      pure <| encodeFormat2 0x92 0x93 dst base offset
+  | .storeHighTetra src base offset =>
+      pure <| encodeFormat2 0xB2 0xB3 src base offset
+  | .storeConstantOcta constant base offset =>
+      pure <| memoryFormatOpcode 0xB4 0xB5 constant base offset
+  | .compareSwap dst base offset =>
+      pure <| encodeFormat2 0x94 0x95 dst base offset
+  | .uncachedLoad dst base offset =>
+      pure <| encodeFormat2 0x96 0x97 dst base offset
+  | .uncachedStore src base offset =>
+      pure <| encodeFormat2 0xB6 0xB7 src base offset
+  | .hint op x base offset =>
+      let codes := hintCodes op
+      pure <| memoryFormatOpcode codes.1 codes.2 x base offset
   | .get dst src =>
       pure <| pack 0xFE dst 0 src.code
   | .put dst src =>
@@ -269,6 +347,10 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
   | .pop count offsetWords =>
       let (y, z) ← splitSigned16 offsetWords
       pure <| pack 0xF8 count y z
+  | .sync kind =>
+      pure <| pack 0xFC 0 0 kind
+  | .trap trip x y z =>
+      pure <| pack (if trip then 0xFF else 0x00) x y z
   | .branch probable cond reg target =>
       let addr ← resolveTarget labels pc target
       let (backward, imm) ← encodeRel 16 pc addr
