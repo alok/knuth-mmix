@@ -381,6 +381,95 @@ def trapRoundTripOk : Bool := match trapRoundTrip with
 example : trapRoundTripOk = true := by
   native_decide
 
+def floatRoundTrip : Except String
+    (Octa × Octa × Octa × Octa × Octa × Octa × Octa × Octa × Octa × Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SET $0, 0x3FF8000000000000;
+    SET $1, 0x4000000000000000;
+    SET $2, 0x4014000000000000;
+    SET $3, 0x400A000000000000;
+    SET $4, 0x7FF8000000000000;
+    SETL $20, 0x0080;
+    FADD $5, $0, $1;
+    FDIV $6, $2, $1;
+    FREM $7, $2, $1;
+    FSQRT $8, $0;
+    FINT $9, $3;
+    FLOT $10, 42;
+    FIX $11, $10;
+    FIXU $12, $10;
+    STSF $0, $20, 0;
+    LDSF $13, $20, 0;
+    PUT rE, 0;
+    FCMP $14, $0, $1;
+    FEQL $15, $0, $0;
+    FUN $16, $4, $0;
+    FCMPE $17, $0, $0;
+    FEQLE $18, $0, $0;
+    FUNE $19, $4, $0;
+    SWYM
+  ]
+  let machine ← Machine.run 64 assembled {}
+  pure
+    ( machine.readReg (regLit 5)
+    , machine.readReg (regLit 6)
+    , machine.readReg (regLit 7)
+    , machine.readReg (regLit 8)
+    , machine.readReg (regLit 9)
+    , machine.readReg (regLit 10)
+    , machine.readReg (regLit 11)
+    , machine.readReg (regLit 12)
+    , machine.readReg (regLit 13)
+    , machine.readReg (regLit 14)
+    , machine.readReg (regLit 15)
+    , machine.readReg (regLit 19)
+    )
+
+def floatRoundTripOk : Bool := match floatRoundTrip with
+    | .ok value =>
+        value ==
+          ( 0x400C000000000000#64
+          , 0x4004000000000000#64
+          , 0xBFF0000000000000#64
+          , 0x3FF3988E1409212E#64
+          , 0x4008000000000000#64
+          , 0x4045000000000000#64
+          , 42#64
+          , 42#64
+          , 0x3FF8000000000000#64
+          , (-1#64)
+          , 1#64
+          , 1#64
+          )
+    | .error _ => false
+
+example : floatRoundTripOk = true := by
+  native_decide
+
+def saveUnsaveRoundTrip : Except String (Octa × Octa × Octa) := do
+  let assembled ← Program.assemble [mmix|
+    SETL $0, 5;
+    SETL $40, 9;
+    SAVE $50, 0;
+    SETL $0, 1;
+    SETL $40, 2;
+    UNSAVE $50;
+    SWYM
+  ]
+  let machine ← Machine.run 24 assembled {}
+  pure
+    ( machine.readReg (regLit 0)
+    , machine.readReg (regLit 40)
+    , machine.readReg (regLit 50)
+    )
+
+def saveUnsaveRoundTripOk : Bool := match saveUnsaveRoundTrip with
+    | .ok value => value == (5#64, 9#64, 0#64)
+    | .error _ => false
+
+example : saveUnsaveRoundTripOk = true := by
+  native_decide
+
 def pushjPopRoundTrip : Except String (Octa × Octa × Octa × Octa × Octa) := do
   let assembled ← Program.assemble [mmix|
     SETL $0, 10;

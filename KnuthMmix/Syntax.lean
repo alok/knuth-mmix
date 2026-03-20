@@ -74,6 +74,25 @@ syntax "ANDNMH" mmixReg ", " num : mmixStmt
 syntax "ANDNH" mmixReg ", " num : mmixStmt
 syntax "ADD" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "ADDU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
+syntax "FLOT" mmixReg ", " mmixSrc : mmixStmt
+syntax "FLOTU" mmixReg ", " mmixSrc : mmixStmt
+syntax "SFLOT" mmixReg ", " mmixSrc : mmixStmt
+syntax "SFLOTU" mmixReg ", " mmixSrc : mmixStmt
+syntax "FIX" mmixReg ", " mmixReg : mmixStmt
+syntax "FIXU" mmixReg ", " mmixReg : mmixStmt
+syntax "FADD" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FSUB" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FMUL" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FDIV" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FREM" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FSQRT" mmixReg ", " mmixReg : mmixStmt
+syntax "FINT" mmixReg ", " mmixReg : mmixStmt
+syntax "FCMP" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FEQL" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FUN" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FCMPE" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FEQLE" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
+syntax "FUNE" mmixReg ", " mmixReg ", " mmixReg : mmixStmt
 syntax "MUL" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "MULU" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "DIV" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
@@ -163,6 +182,9 @@ syntax "GO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "PUSHJ" mmixReg ", " mmixTarget : mmixStmt
 syntax "PUSHGO" mmixReg ", " mmixReg ", " mmixSrc : mmixStmt
 syntax "POP" num ", " mmixOffset : mmixStmt
+syntax "RESUME" num : mmixStmt
+syntax "SAVE" mmixReg ", " num : mmixStmt
+syntax "UNSAVE" mmixReg : mmixStmt
 syntax "SYNC" num : mmixStmt
 syntax "TRIP" num ", " num ", " num : mmixStmt
 syntax "TRAP" num ", " num ", " num : mmixStmt
@@ -295,6 +317,13 @@ private def mulDivStmt (unsigned : Bool) (isDiv : Bool) (dst lhs : TSyntax `mmix
   else
     instructionProgram (← `(Instruction.mul $(quote unsigned) $dst $lhs $rhs))
 
+private def floatConvertStmt (ctorName : Name) (dst : TSyntax `mmixReg) (src : TSyntax `mmixSrc) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let src ← srcTerm src
+  let ctor := mkIdent ctorName
+  instructionProgram (← `(Instruction.floatConvert $ctor $dst $src))
+
 private def setLiteralStmt (dst : TSyntax `mmixReg) (imm : TSyntax `num) :
     MacroM (TSyntax `term) := do
   let dst ← regTerm dst
@@ -340,6 +369,29 @@ private def conditionalSetStmt (zeroElse : Bool) (condName : Name)
   let src ← srcTerm src
   let cond := mkIdent condName
   instructionProgram (← `(Instruction.conditionalSet $(quote zeroElse) $cond $dst $reg $src))
+
+private def floatUnaryStmt (ctorName : Name) (dst src : TSyntax `mmixReg) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let src ← regTerm src
+  let ctor := mkIdent ctorName
+  instructionProgram (← `(Instruction.floatUnary $ctor $dst $src))
+
+private def floatBinaryStmt (ctorName : Name) (dst lhs rhs : TSyntax `mmixReg) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← regTerm rhs
+  let ctor := mkIdent ctorName
+  instructionProgram (← `(Instruction.floatBinary $ctor $dst $lhs $rhs))
+
+private def floatCompareStmt (ctorName : Name) (dst lhs rhs : TSyntax `mmixReg) :
+    MacroM (TSyntax `term) := do
+  let dst ← regTerm dst
+  let lhs ← regTerm lhs
+  let rhs ← regTerm rhs
+  let ctor := mkIdent ctorName
+  instructionProgram (← `(Instruction.floatCompare $ctor $dst $lhs $rhs))
 
 private def branchStmt (probable : Bool) (condName : Name)
     (reg : TSyntax `mmixReg) (target : TSyntax `mmixTarget) : MacroM (TSyntax `term) := do
@@ -400,6 +452,44 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       binaryStmt ``BinaryOp.add dst lhs rhs
   | `(mmixStmt| ADDU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
       binaryStmt ``BinaryOp.addu dst lhs rhs
+  | `(mmixStmt| FLOT $dst:mmixReg, $src:mmixSrc) =>
+      floatConvertStmt ``FloatConvertOp.flot dst src
+  | `(mmixStmt| FLOTU $dst:mmixReg, $src:mmixSrc) =>
+      floatConvertStmt ``FloatConvertOp.flotu dst src
+  | `(mmixStmt| SFLOT $dst:mmixReg, $src:mmixSrc) =>
+      floatConvertStmt ``FloatConvertOp.sflot dst src
+  | `(mmixStmt| SFLOTU $dst:mmixReg, $src:mmixSrc) =>
+      floatConvertStmt ``FloatConvertOp.sflotu dst src
+  | `(mmixStmt| FIX $dst:mmixReg, $src:mmixReg) =>
+      floatUnaryStmt ``FloatUnaryOp.fix dst src
+  | `(mmixStmt| FIXU $dst:mmixReg, $src:mmixReg) =>
+      floatUnaryStmt ``FloatUnaryOp.fixu dst src
+  | `(mmixStmt| FADD $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatBinaryStmt ``FloatBinaryOp.fadd dst lhs rhs
+  | `(mmixStmt| FSUB $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatBinaryStmt ``FloatBinaryOp.fsub dst lhs rhs
+  | `(mmixStmt| FMUL $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatBinaryStmt ``FloatBinaryOp.fmul dst lhs rhs
+  | `(mmixStmt| FDIV $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatBinaryStmt ``FloatBinaryOp.fdiv dst lhs rhs
+  | `(mmixStmt| FREM $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatBinaryStmt ``FloatBinaryOp.frem dst lhs rhs
+  | `(mmixStmt| FSQRT $dst:mmixReg, $src:mmixReg) =>
+      floatUnaryStmt ``FloatUnaryOp.fsqrt dst src
+  | `(mmixStmt| FINT $dst:mmixReg, $src:mmixReg) =>
+      floatUnaryStmt ``FloatUnaryOp.fint dst src
+  | `(mmixStmt| FCMP $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatCompareStmt ``FloatCompareOp.fcmp dst lhs rhs
+  | `(mmixStmt| FEQL $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatCompareStmt ``FloatCompareOp.feql dst lhs rhs
+  | `(mmixStmt| FUN $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatCompareStmt ``FloatCompareOp.fun dst lhs rhs
+  | `(mmixStmt| FCMPE $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatCompareStmt ``FloatCompareOp.fcmpe dst lhs rhs
+  | `(mmixStmt| FEQLE $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatCompareStmt ``FloatCompareOp.feqle dst lhs rhs
+  | `(mmixStmt| FUNE $dst:mmixReg, $lhs:mmixReg, $rhs:mmixReg) =>
+      floatCompareStmt ``FloatCompareOp.fune dst lhs rhs
   | `(mmixStmt| MUL $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
       mulDivStmt false false dst lhs rhs
   | `(mmixStmt| MULU $dst:mmixReg, $lhs:mmixReg, $rhs:mmixSrc) =>
@@ -506,8 +596,11 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       loadTerm true .byte dst base offset
   | `(mmixStmt| LDBU $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       loadTerm false .byte dst base offset
-  | `(mmixStmt| LDSF $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
-      loadTerm false .tetra dst base offset
+  | `(mmixStmt| LDSF $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let dst ← regTerm dst
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.loadShortFloat $dst $base $offset))
   | `(mmixStmt| LDHT $dst:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
       let dst ← regTerm dst
       let base ← regTerm base
@@ -546,8 +639,11 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       storeTerm true .byte src base offset
   | `(mmixStmt| STBU $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
       storeTerm false .byte src base offset
-  | `(mmixStmt| STSF $src:mmixReg, $base:mmixReg, $offset:mmixSrc) =>
-      storeTerm false .tetra src base offset
+  | `(mmixStmt| STSF $src:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
+      let src ← regTerm src
+      let base ← regTerm base
+      let offset ← srcTerm offset
+      instructionProgram (← `(Instruction.storeShortFloat $src $base $offset))
   | `(mmixStmt| STHT $src:mmixReg, $base:mmixReg, $offset:mmixSrc) => do
       let src ← regTerm src
       let base ← regTerm base
@@ -613,6 +709,16 @@ private def stmtTerm : TSyntax `mmixStmt → MacroM (TSyntax `term)
       let countNat := count.getNat
       let offset ← offsetTerm offset
       instructionProgram (← `(Instruction.pop (byteLit $(quote countNat)) $offset))
+  | `(mmixStmt| RESUME $kind:num) => do
+      instructionProgram (← `(Instruction.resume (byteLit $(quote kind.getNat))))
+  | `(mmixStmt| SAVE $dst:mmixReg, $zero:num) => do
+      if zero.getNat != 0 then
+        Macro.throwErrorAt zero "SAVE expects a zero second operand"
+      let dst ← regTerm dst
+      instructionProgram (← `(Instruction.save $dst))
+  | `(mmixStmt| UNSAVE $src:mmixReg) => do
+      let src ← regTerm src
+      instructionProgram (← `(Instruction.unsave $src))
   | `(mmixStmt| SYNC $kind:num) => do
       instructionProgram (← `(Instruction.sync (byteLit $(quote kind.getNat))))
   | `(mmixStmt| TRIP $x:num, $y:num, $z:num) => do

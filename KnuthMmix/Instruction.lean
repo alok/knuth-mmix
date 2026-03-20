@@ -60,6 +60,37 @@ inductive HintOp
   | syncid
   deriving DecidableEq, Repr, Inhabited
 
+inductive FloatConvertOp
+  | flot
+  | flotu
+  | sflot
+  | sflotu
+  deriving DecidableEq, Repr, Inhabited
+
+inductive FloatUnaryOp
+  | fix
+  | fixu
+  | fsqrt
+  | fint
+  deriving DecidableEq, Repr, Inhabited
+
+inductive FloatBinaryOp
+  | fadd
+  | fsub
+  | fmul
+  | fdiv
+  | frem
+  deriving DecidableEq, Repr, Inhabited
+
+inductive FloatCompareOp
+  | fcmp
+  | feql
+  | fun
+  | fcmpe
+  | feqle
+  | fune
+  deriving DecidableEq, Repr, Inhabited
+
 inductive TargetRef
   | label (name : Label)
   | offsetWords (delta : Int)
@@ -74,6 +105,10 @@ inductive Instruction
   | binary (op : BinaryOp) (dst lhs : Register) (rhs : Source)
   | mul (unsigned : Bool) (dst lhs : Register) (rhs : Source)
   | div (unsigned : Bool) (dst lhs : Register) (rhs : Source)
+  | floatConvert (op : FloatConvertOp) (dst : Register) (src : Source)
+  | floatUnary (op : FloatUnaryOp) (dst src : Register)
+  | floatBinary (op : FloatBinaryOp) (dst lhs rhs : Register)
+  | floatCompare (op : FloatCompareOp) (dst lhs rhs : Register)
   | neg (unsigned : Bool) (dst : Register) (imm : Byte) (rhs : Source)
   | conditionalSet (zeroElse : Bool) (cond : BranchCondition) (dst reg : Register) (src : Source)
   | byteDiff (width : Memory.Width) (dst lhs : Register) (rhs : Source)
@@ -82,6 +117,8 @@ inductive Instruction
   | matrix (op : MatrixOp) (dst lhs : Register) (rhs : Source)
   | load (signed : Bool) (width : Memory.Width) (dst base : Register) (offset : Source)
   | store (signed : Bool) (width : Memory.Width) (src base : Register) (offset : Source)
+  | loadShortFloat (dst base : Register) (offset : Source)
+  | storeShortFloat (src base : Register) (offset : Source)
   | loadHighTetra (dst base : Register) (offset : Source)
   | storeHighTetra (src base : Register) (offset : Source)
   | storeConstantOcta (constant : Byte) (base : Register) (offset : Source)
@@ -97,6 +134,9 @@ inductive Instruction
   | pushj (dst : Register) (target : TargetRef)
   | pushgo (dst base : Register) (offset : Source)
   | pop (count : Byte) (offsetWords : Int)
+  | resume (kind : Byte)
+  | save (dst : Register)
+  | unsave (src : Register)
   | sync (kind : Byte)
   | trap (trip : Bool) (x y z : Byte)
   | branch (probable : Bool) (cond : BranchCondition) (reg : Register) (target : TargetRef)
@@ -195,6 +235,33 @@ private def hintCodes : HintOp → Byte × Byte
   | .prest => (0xBA, 0xBB)
   | .syncid => (0xBC, 0xBD)
 
+private def floatConvertCodes : FloatConvertOp → Byte × Byte
+  | .flot => (0x08, 0x09)
+  | .flotu => (0x0A, 0x0B)
+  | .sflot => (0x0C, 0x0D)
+  | .sflotu => (0x0E, 0x0F)
+
+private def floatUnaryOpcode : FloatUnaryOp → Byte
+  | .fix => 0x05
+  | .fixu => 0x07
+  | .fsqrt => 0x15
+  | .fint => 0x17
+
+private def floatBinaryOpcode : FloatBinaryOp → Byte
+  | .fadd => 0x04
+  | .fsub => 0x06
+  | .fmul => 0x10
+  | .fdiv => 0x14
+  | .frem => 0x16
+
+private def floatCompareOpcode : FloatCompareOp → Byte
+  | .fcmp => 0x01
+  | .feql => 0x03
+  | .fun => 0x02
+  | .fcmpe => 0x11
+  | .feqle => 0x13
+  | .fune => 0x12
+
 private def splitSigned16 (value : Int) : Except String (Byte × Byte) := do
   if value < -(2 ^ 15 : Int) || value >= 2 ^ 16 then
     throw s!"16-bit immediate offset {value} is out of range"
@@ -257,6 +324,15 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
   | .div unsigned dst lhs rhs =>
       let codes := if unsigned then (0x1E, 0x1F) else (0x1C, 0x1D)
       pure <| encodeFormat2 codes.1 codes.2 dst lhs rhs
+  | .floatConvert op dst src =>
+      let codes := floatConvertCodes op
+      pure <| encodeFormat2 codes.1 codes.2 dst 0 src
+  | .floatUnary op dst src =>
+      pure <| pack (floatUnaryOpcode op) dst 0 src
+  | .floatBinary op dst lhs rhs =>
+      pure <| pack (floatBinaryOpcode op) dst lhs rhs
+  | .floatCompare op dst lhs rhs =>
+      pure <| pack (floatCompareOpcode op) dst lhs rhs
   | .neg unsigned dst imm rhs =>
       let codes := if unsigned then (0x36, 0x37) else (0x34, 0x35)
       pure <| encodeFormat2 codes.1 codes.2 dst imm rhs
@@ -304,6 +380,10 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
         | .octa, true => (0xAC, 0xAD)
         | .octa, _ => (0xAE, 0xAF)
       pure <| encodeFormat2 codes.1 codes.2 src base offset
+  | .loadShortFloat dst base offset =>
+      pure <| encodeFormat2 0x90 0x91 dst base offset
+  | .storeShortFloat src base offset =>
+      pure <| encodeFormat2 0xB0 0xB1 src base offset
   | .loadHighTetra dst base offset =>
       pure <| encodeFormat2 0x92 0x93 dst base offset
   | .storeHighTetra src base offset =>
@@ -347,6 +427,12 @@ def encodeAt (labels : Std.HashMap Label Address) (pc : Address) (instruction : 
   | .pop count offsetWords =>
       let (y, z) ← splitSigned16 offsetWords
       pure <| pack 0xF8 count y z
+  | .resume kind =>
+      pure <| pack 0xF9 0 0 kind
+  | .save dst =>
+      pure <| pack 0xFA dst 0 0
+  | .unsave src =>
+      pure <| pack 0xFB 0 0 src
   | .sync kind =>
       pure <| pack 0xFC 0 0 kind
   | .trap trip x y z =>

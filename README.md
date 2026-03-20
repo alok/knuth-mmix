@@ -87,13 +87,15 @@ The current executable model covers:
 - all 32 MMIX special registers as named values for `GET` and `PUT`
 - sparse byte-addressed memory with big-endian load/store behavior
 - non-floating arithmetic including multiply/divide and the `rH`/`rR`/`rD` side channels
+- floating-point register semantics, conversions, arithmetic, comparisons, and short-float loads/stores
 - the MMIX byte and bit-matrix operations (`BDIF`/`WDIF`/`TDIF`/`ODIF`, `MUX`, `SADD`, `MOR`, `MXOR`)
 - the uncached/high-tetra/store-constant memory forms and basic `TRIP`/`TRAP` state shuffling
 - label resolution and relative branch/jump encoding
 - a fuel-bounded small-step evaluator
 
-The model still omits floating point, `RESUME`, `SAVE`/`UNSAVE`, and the broader operating-system
-and virtual-memory behavior around interrupts, privilege, and translation caches.
+The model still omits the rest of the privileged operating-system and virtual-memory behavior
+beyond the current `SAVE`/`UNSAVE`/`RESUME` approximation, plus richer exception bookkeeping in
+`rA`.
 
 ## Supported Surface Area
 
@@ -101,6 +103,8 @@ The `[mmix| ... ]` quasiquoter currently accepts:
 
 - data movement and literal construction: `SET`, `SETL`, `SETML`, `SETMH`, `SETH`, `INCL`,
   `INCML`, `INCMH`, `INCH`, `ORL`, `ORML`, `ORMH`, `ORH`, `ANDNL`, `ANDNML`, `ANDNMH`, `ANDNH`
+- floating-point operations: `FLOT`, `FLOTU`, `SFLOT`, `SFLOTU`, `FIX`, `FIXU`, `FADD`, `FSUB`,
+  `FMUL`, `FDIV`, `FREM`, `FSQRT`, `FINT`, `FCMP`, `FEQL`, `FUN`, `FCMPE`, `FEQLE`, `FUNE`
 - integer and bitwise operations: `ADD`, `ADDU`, `MUL`, `MULU`, `DIV`, `DIVU`, `ADDU2`,
   `ADDU4`, `ADDU8`, `ADDU16`, `LDA`, `SUB`, `SUBU`, `NEG`, `NEGU`, `OR`, `ORN`, `NOR`,
   `AND`, `ANDN`, `NAND`, `XOR`, `NXOR`, `SL`, `SLU`, `SR`, `SRU`, `CMP`, `CMPU`
@@ -113,8 +117,9 @@ The `[mmix| ... ]` quasiquoter currently accepts:
   `STOU`
 - cache and prefetch hints: `PRELD`, `PREST`, `PREGO`, `SYNCD`, `SYNCID`, `SYNC`
 - special-register and control flow instructions: `GET`, `PUT`, `GETA`, `JMP`, `GO`, `BN`, `BZ`,
-  `PUSHJ`, `PUSHGO`, `POP`, `TRIP`, `TRAP`, `BP`, `BOD`, `BNN`, `BNZ`, `BNP`, `BEV`, plus
-  probable variants `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`, `PBNZ`, `PBNP`, `PBEV`, and `SWYM`
+  `PUSHJ`, `PUSHGO`, `POP`, `SAVE`, `UNSAVE`, `RESUME`, `TRIP`, `TRAP`, `BP`, `BOD`, `BNN`,
+  `BNZ`, `BNP`, `BEV`, plus probable variants `PBN`, `PBZ`, `PBP`, `PBOD`, `PBNN`, `PBNZ`,
+  `PBNP`, `PBEV`, and `SWYM`
 - labels written as `label:`
 
 The scaled-add instructions are spelled `ADDU2`, `ADDU4`, `ADDU8`, and `ADDU16` in the
@@ -155,6 +160,6 @@ GitHub Actions runs the same Lean build on pushes and pull requests.
 
 Major remaining gaps are:
 
-- floating-point instructions
-- `RESUME`, `SAVE`, `UNSAVE`, and the rest of the operating-system-facing control layer
+- the rest of the operating-system-facing control layer beyond the current `SAVE`/`UNSAVE`/`RESUME` approximation
 - richer exception tracking via `rA` and the privileged machine state
+- full MMIX rounding-mode control and the remaining privileged machine details

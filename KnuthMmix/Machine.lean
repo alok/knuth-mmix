@@ -2,6 +2,16 @@ import KnuthMmix.Instruction
 
 namespace KnuthMmix
 
+structure SavedContext where
+  locals : Array Octa
+  globals : Array Octa
+  registerStack : Array Octa
+  special : Array Octa
+  globalThreshold : Nat
+  memory : Memory
+  pc : Address
+  halted : Bool
+
 /-- A compact executable MMIX model with local/global register semantics and a hidden register
 stack. It still omits larger subsystems such as trips, traps, floating point, and the full
 operating environment. -/
@@ -11,6 +21,8 @@ structure Machine where
   registerStack : Array Octa := #[]
   special : SpecialRegister → Octa := fun _ => 0
   globalThreshold : Nat := 32
+  savedContexts : Std.HashMap Nat SavedContext := {}
+  nextContextId : Nat := 1
   memory : Memory := {}
   pc : Address := 0
   halted : Bool := false
@@ -34,6 +46,9 @@ namespace Machine
 private def setGlobal (globals : Register → Octa) (register : Register) (value : Octa) :
     Register → Octa :=
   fun r => if r = register then value else globals r
+
+private def indexedValues (f : Nat → Octa) : Array Octa :=
+  (List.range 256).map f |>.toArray
 
 private def stackCursor (machine : Machine) : Octa :=
   octaLit (8 * machine.registerStack.size)
@@ -96,6 +111,56 @@ def writeSpecial (machine : Machine) (register : SpecialRegister) (value : Octa)
   | _ =>
       { machine with special := fun r => if r = register then value else machine.special r }
 
+private def snapshotSpecials (machine : Machine) : Array Octa :=
+  ((List.range 32).map (fun i => machine.readSpecial (match i with
+    | 0 => .rB | 1 => .rD | 2 => .rE | 3 => .rH | 4 => .rJ | 5 => .rM | 6 => .rR | 7 => .rBB
+    | 8 => .rC | 9 => .rN | 10 => .rO | 11 => .rS | 12 => .rI | 13 => .rT | 14 => .rTT | 15 => .rK
+    | 16 => .rQ | 17 => .rU | 18 => .rV | 19 => .rG | 20 => .rL | 21 => .rA | 22 => .rF | 23 => .rP
+    | 24 => .rW | 25 => .rX | 26 => .rY | 27 => .rZ | 28 => .rWW | 29 => .rXX | 30 => .rYY | _ => .rZZ))).toArray
+
+private def specialAt! (values : Array Octa) (register : SpecialRegister) : Octa :=
+  values.getD register.code.toNat 0
+
+private def snapshot (machine : Machine) : SavedContext :=
+  { locals := machine.locals
+  , globals := indexedValues (fun i => machine.globals (regLit i))
+  , registerStack := machine.registerStack
+  , special := snapshotSpecials machine
+  , globalThreshold := machine.globalThreshold
+  , memory := machine.memory
+  , pc := machine.pc
+  , halted := machine.halted
+  }
+
+private def restore (machine : Machine) (context : SavedContext) : Machine :=
+  { machine with
+      locals := context.locals
+      globals := fun r => context.globals.getD r.toNat 0
+      registerStack := context.registerStack
+      special := fun r => specialAt! context.special r
+      globalThreshold := context.globalThreshold
+      memory := context.memory
+      pc := context.pc
+      halted := context.halted
+  }
+
+private def saveContext (machine : Machine) (dst : Register) : Machine :=
+  let token := machine.nextContextId
+  let context := machine.snapshot
+  let machine :=
+    { machine with savedContexts := machine.savedContexts.insert token context, nextContextId := token + 1 }
+  let machine := machine.writeReg dst (octaLit token)
+  machine.writeSpecial .rL 0
+
+private def unsaveContext (machine : Machine) (src : Register) : Except String Machine := do
+  let token := (machine.readReg src).toNat
+  let context ←
+    match machine.savedContexts.get? token with
+    | some context => pure context
+    | none => throw s!"unknown saved MMIX context token {token}"
+  let machine := machine.restore context
+  pure { machine with savedContexts := machine.savedContexts.erase token }
+
 def evalSource (machine : Machine) : Source → Octa
   | .reg register => machine.readReg register
   | .imm value => zeroExtendByte value
@@ -107,6 +172,31 @@ private def alignedInstructionTarget (addr : Address) : Address :=
 
 private def buildTrapWord (opcode x y z : Byte) : Octa :=
   (octaLit 0x80000000 <<< 32) ||| fromBigEndianBytes [opcode, x, y, z]
+
+private def octaToFloat (value : Octa) : Float :=
+  Float.ofBits (UInt64.ofNat value.toNat)
+
+private def floatToOcta (value : Float) : Octa :=
+  BitVec.ofNat 64 value.toBits.toNat
+
+private def tetraToFloat (value : Tetra) : Float :=
+  (Float32.ofBits (UInt32.ofNat value.toNat)).toFloat
+
+private def floatToTetra (value : Float) : Tetra :=
+  BitVec.ofNat 32 (value.toFloat32.toBits.toNat)
+
+private def floatExponent (value : Float) : Int :=
+  let bits := value.toBits.toNat
+  let exp := (bits >>> 52) % 0x800
+  if exp = 0 then
+    -1022
+  else
+    Int.ofNat exp - 1023
+
+private def epsilonClose (epsilon lhs rhs : Float) : Bool :=
+  let scale := max (floatExponent lhs) (floatExponent rhs)
+  let bound := epsilon.abs.scaleB scale
+  (lhs - rhs).abs ≤ bound
 
 private def popcount64 (value : Octa) : Nat :=
   (List.range 64).foldl
@@ -211,6 +301,68 @@ private def execDiv (machine : Machine) (unsigned : Bool) (lhs rhs : Octa) : Oct
     let r := lhs.toInt % rhs.toInt
     (BitVec.ofInt 64 q, BitVec.ofInt 64 r)
 
+private def execFloatConvert (op : FloatConvertOp) (src : Octa) : Octa :=
+  let value :=
+    match op with
+    | .flot => Float.ofInt src.toInt
+    | .flotu => (UInt64.ofNat src.toNat).toFloat
+    | .sflot => (Float.ofInt src.toInt).toFloat32.toFloat
+    | .sflotu => ((UInt64.ofNat src.toNat).toFloat).toFloat32.toFloat
+  floatToOcta value
+
+private def execFloatUnary (op : FloatUnaryOp) (src : Octa) : Octa :=
+  let value := octaToFloat src
+  match op with
+  | .fix => Int64.toBitVec (value.toInt64)
+  | .fixu => BitVec.ofNat 64 value.toUInt64.toNat
+  | .fsqrt => floatToOcta value.sqrt
+  | .fint => floatToOcta value.round
+
+private def execFloatBinary (op : FloatBinaryOp) (lhs rhs : Octa) : Octa :=
+  let x := octaToFloat lhs
+  let y := octaToFloat rhs
+  let value :=
+    match op with
+    | .fadd => x + y
+    | .fsub => x - y
+    | .fmul => x * y
+    | .fdiv => x / y
+    | .frem =>
+        let n := (x / y).round
+        x - n * y
+  floatToOcta value
+
+private def execFloatCompare (machine : Machine) (op : FloatCompareOp) (lhs rhs : Octa) : Octa :=
+  let x := octaToFloat lhs
+  let y := octaToFloat rhs
+  let epsilon := octaToFloat (machine.readSpecial .rE)
+  let value :=
+    match op with
+    | .fcmp =>
+        if x < y then BitVec.ofInt 64 (-1) else if y < x then 1 else 0
+    | .feql =>
+        if !x.isNaN && !y.isNaN && x == y then 1 else 0
+    | .fun =>
+        if x.isNaN || y.isNaN then 1 else 0
+    | .fcmpe =>
+        if x.isNaN || y.isNaN || epsilon.isNaN then
+          0
+        else if epsilonClose epsilon x y then
+          0
+        else if x < y then
+          BitVec.ofInt 64 (-1)
+        else if y < x then
+          1
+        else
+          0
+    | .feqle =>
+        if x.isNaN || y.isNaN || epsilon.isNaN then
+          0
+        else if epsilonClose epsilon x y then 1 else 0
+    | .fune =>
+        if x.isNaN || y.isNaN || epsilon.isNaN then 1 else 0
+  value
+
 private def execBinary (op : BinaryOp) (lhs rhs : Octa) : Octa :=
   match op with
   | .add => lhs + rhs
@@ -274,6 +426,18 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
             let machine := machine.writeReg dst quotient
             let machine := machine.writeSpecial .rR remainder
             pure { machine with pc := fallthrough }
+        | .floatConvert op dst src =>
+            let value := execFloatConvert op (machine.evalSource src)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .floatUnary op dst src =>
+            let value := execFloatUnary op (machine.readReg src)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .floatBinary op dst lhs rhs =>
+            let value := execFloatBinary op (machine.readReg lhs) (machine.readReg rhs)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
+        | .floatCompare op dst lhs rhs =>
+            let value := execFloatCompare machine op (machine.readReg lhs) (machine.readReg rhs)
+            pure { (machine.writeReg dst value) with pc := fallthrough }
         | .neg _ dst imm rhs =>
             let value := zeroExtendByte imm - machine.evalSource rhs
             pure { (machine.writeReg dst value) with pc := fallthrough }
@@ -307,6 +471,16 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
         | .store _ width src base offset =>
             let addr := machine.readReg base + machine.evalSource offset
             let memory := Memory.writeUnsigned machine.memory width addr (machine.readReg src)
+            pure { machine with memory, pc := fallthrough }
+        | .loadShortFloat dst base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let raw := Memory.readUnsigned machine.memory .tetra addr
+            let tetra : Tetra := BitVec.ofNat 32 raw.toNat
+            pure { (machine.writeReg dst (floatToOcta (tetraToFloat tetra))) with pc := fallthrough }
+        | .storeShortFloat src base offset =>
+            let addr := machine.readReg base + machine.evalSource offset
+            let tetra := floatToTetra (octaToFloat (machine.readReg src))
+            let memory := Memory.writeUnsigned machine.memory .tetra addr (zeroExtendTetra tetra)
             pure { machine with memory, pc := fallthrough }
         | .loadHighTetra dst base offset =>
             let addr := machine.readReg base + machine.evalSource offset
@@ -369,6 +543,19 @@ def step (program : AssembledProgram) (machine : Machine) : Except String Machin
             pure { machine with pc }
         | .pop count offsetWords =>
             machine.popFrame count.toNat offsetWords
+        | .resume _ =>
+            let useTrap := machine.readSpecial .rWW != 0
+            let pc := if useTrap then machine.readSpecial .rWW - 4 else machine.readSpecial .rW - 4
+            let restore := if useTrap then (.rBB, .rWW) else (.rB, .rW)
+            let machine := machine.writeReg (regLit 255) (machine.readSpecial restore.1)
+            let machine := machine.writeSpecial restore.2 0
+            pure { machine with pc }
+        | .save dst =>
+            let machine := machine.saveContext dst
+            pure { machine with pc := fallthrough }
+        | .unsave src =>
+            let machine ← machine.unsaveContext src
+            pure { machine with pc := fallthrough }
         | .sync _ =>
             pure { machine with pc := fallthrough }
         | .trap trip x y z =>
